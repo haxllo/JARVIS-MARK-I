@@ -48,6 +48,11 @@ row. Read with `filter` when you know what you are looking for, because a window
 has more elements than you are shown and the ones shown are the first in document
 order, which in a media app means the sidebar rather than the results. Scroll with
 verb=scroll when the thing sits in a list longer than the window.
+For any task with more than one step, write one programme with `app_script` instead
+of issuing a sequence of separate actions: it binds the window, looks targets up
+fresh by role or name while running, can wait for a condition and verify, and returns
+what it saw. Everything that reads the window inside it is a Promise, so await it. A
+target is either {role, name} or a token, never both.
 The loop is state, act, verify. Typing needs a target: text goes to whatever has
 focus, so name the field and the keystrokes land in it, and text typed into a
 framework UI needs real keystrokes rather than a value assignment, because

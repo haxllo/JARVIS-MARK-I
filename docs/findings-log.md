@@ -956,3 +956,36 @@ driver's browser tools and speak CDP directly (Playwright or
 chrome-remote-interface) against the endpoint, which gives `querySelector`, event
 dispatch and readback with no ref abstraction at all. The second is more work and
 removes a layer of guessing.
+
+---
+
+## I-009 One programme per intent, and the three things it taught about the API
+
+**Order of business: built, working, with the sharp edges recorded.**
+
+`actions/app_script.py` exposes `run_script` to the model: one JavaScript body per
+intent, with the window bound for it, output scrubbed, and the result returned. It
+is the replacement for the tool-per-step pattern that produced a twenty-six call
+messaging session.
+
+Measured on a Chromium window: `await app.query({role:"edit"})` returned 50 rows with
+real labels, `await app.getState()` returned 16 KB of tree in 0.7 s, and a
+click plus a read-back ran inside one call.
+
+Three contract details, each discovered by getting them wrong:
+
+- **Everything that reads the window is a Promise.** `app.query(...)` without `await`
+  returns an object that stringifies to `{}`, which looks exactly like "no elements
+  found" and is not.
+- **A target is either role/name or a token, never both.** Passing a query row
+  straight to `app.click` fails with "target by role/name OR by element_token, not
+  both"; the row has both, so pass `row.element_token`.
+- **Chromium text input needs foreground delivery and can still stall.** One attempt
+  ended with `text_delivery_stalled: the target did not read text units 1..8 within
+  2000 ms`. The driver's message is the right model for this project: those units may
+  still appear, nothing was retried, inspect before sending the rest. A stalled
+  delivery is `unknown`, never `sent`.
+
+That last one is the honest boundary of this layer on Chromium: the accessibility
+tree lists the field and the click lands, and the text may not be read. It is one
+more argument for the CDP route, where typing is a DOM operation with a readback.
