@@ -123,18 +123,38 @@ _AX_BETTER = {"click", "double_click", "right_click", "move", "drag", "scroll",
 _AX_MIN_ELEMENTS = 20
 
 
+def _foreground_hwnd() -> int:
+    """The window the user is actually looking at, by Win32's own answer."""
+    try:
+        import ctypes
+        return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+    except Exception:                                          # noqa: BLE001
+        return 0
+
+
 def _published_elements() -> tuple[int, str]:
-    """How much the window under the pointer publishes, and what it is called."""
+    """How much the window the user is looking at publishes, and its name.
+
+    This asked the window list for its top entry, which is not the foreground
+    window: it answered "Program Manager" with 228 elements and used that to refuse
+    typing into a chat that was open in front. Program Manager is the desktop, and
+    the count was some other window's. GetForegroundWindow is the only thing that
+    knows what is in front.
+    """
     try:
         from actions.computer_use import _windows
         from core import cua
     except Exception:                                          # noqa: BLE001
         return 0, ""
+
     windows = [w for w in _windows() if w.get("title")]
     if not windows:
         return 0, ""
-    windows.sort(key=lambda w: (w.get("z_index") is None, w.get("z_index") or 0))
-    target = windows[0]
+    hwnd = _foreground_hwnd()
+    target = next((w for w in windows if int(w.get("window_id") or 0) == hwnd), None)
+    if target is None:
+        windows.sort(key=lambda w: (w.get("z_index") is None, w.get("z_index") or 0))
+        target = windows[0]
     got = cua.call("get_window_state",
                    {"pid": int(target.get("pid") or 0),
                     "window_id": target.get("window_id"),
