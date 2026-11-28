@@ -1,0 +1,213 @@
+#app_dom.py
+"""
+Drive an Electron or Chromium application through its real DOM.
+
+This is L1 of `docs/architecture-rework.md`, and it exists because the accessibility
+tree is optional: Discord publishes its sidebar and refuses its composer, search box
+and conversation list, so everything built on the tree works for some applications
+and not others.
+
+Measured on Discord while writing this: the tree returned nothing for role `textbox`,
+and the DOM returned
+
+    div role=textbox name="Message #general"
+
+with a bounding box. Writing to it through the protocol and reading it back gave
+`field holds 'jarvis-cdp-test'`. That readback is the point: the same action through
+the tree ended in `text_delivery_stalled`, which is a different answer to the same
+question.
+
+How it works: Playwright used only as a CDP client against the port the application
+opens at launch, so nothing is downloaded and the app's own Chromium does the work.
+
+Limits, stated: Chromium only. A native application has no DOM and will always need
+the accessibility layer.
+"""
+
+from __future__ import annotations
+
+import json
+
+try:
+    from core import cdp
+    _CDP = True
+except Exception:                                              # noqa: BLE001
+    _CDP = False
+
+try:
+    from core import trace as _trace
+except Exception:                                              # noqa: BLE001
+    class _trace:                                              # type: ignore
+        @staticmethod
+        def redact(text):
+            return text
+
+
+def _clean(value) -> str:
+    return _trace.redact(str(value))
+
+
+def app_dom(parameters: dict, response=None, player=None,
+            session_memory=None) -> str:
+    params = parameters or {}
+    action = str(params.get("action", "")).lower().strip()
+    port = int(params.get("port") or cdp.DEFAULT_PORT)
+
+    if not _CDP:
+        return "The DOM layer is missing (core/cdp.py)."
+    if not cdp.available():
+        return "Playwright is not installed, so the DOM layer is unavailable."
+
+    if player:
+        try:
+            player.write_log(f"[DOM] {action} {params.get('selector') or params.get('app') or ''}".strip())
+        except Exception:                                      # noqa: BLE001
+            pass
+
+    # launch: the endpoint only exists if the app was started with the flag
+    if action == "launch":
+        app = str(params.get("app") or "").strip()
+        if not app:
+            return "launch needs an app name, e.g. Discord."
+        exe = cdp.find_exe(app) or str(params.get("path") or "")
+        if not exe:
+            return f"Could not find an executable for {app!r}."
+        ok, why = cdp.launch_with_debug(exe, port)
+        return f"{'Started' if ok else 'Did not start'} {app}: {why}"
+
+    if action == "endpoint":
+        ws = cdp.endpoint(port)
+        return (f"CDP is listening on {port}" if ws
+                else f"Nothing is listening on {port}. The app must be launched with "
+                     f"--remote-debugging-port={port} (action=launch does this).")
+
+    with cdp.attach(port) as page:
+        if page is None:
+            return (f"Could not attach: {getattr(page, 'error', '') or 'no page'}. "
+                    f"If action=endpoint says nothing is listening, launch the app "
+                    f"with action=launch first; an app already running has no port.")
+
+        if action == "probe":
+            boxes = page.query(str(params.get("selector") or
+                                   'div[role="textbox"], textarea, input'), limit=15)
+            lines = [f"URL: {page.url()}", f"TITLE: {page.title()}",
+                     f"EDITABLE NODES: {len(boxes)}"]
+            for b in boxes:
+                ident = b.get("name") or b.get("placeholder") or b.get("testid") or ""
+                lines.append(f"  <{b['tag']}> role={b['role']} "
+                             f"name={_clean(ident)[:40]!r} box={b['box']}")
+            return "\n".join(lines)
+
+        if action == "query":
+            selector = str(params.get("selector") or "").strip()
+            if not selector:
+                return "query needs a CSS selector."
+            rows = page.query(selector, limit=int(params.get("limit") or 25))
+            if not rows:
+                return f"Nothing matches {selector!r} in {page.title()[:40]!r}."
+            return "\n".join(
+                f"<{r['tag']}> role={r['role']} "
+                f"name={_clean(r.get('name') or r.get('placeholder') or '')[:40]!r} "
+                f"text={_clean(r.get('text'))[:40]!r} value={_clean(r.get('value'))[:30]!r}"
+                for r in rows)
+
+        if action == "text":
+            return _clean(page.text(int(params.get("limit") or 2000))) or "(no text)"
+
+        if action == "fill":
+            selector = str(params.get("selector") or "").strip()
+            if not selector:
+                return "fill needs a CSS selector."
+            ok, why = page.fill(selector, str(params.get("text") or ""))
+            return (f"Filled {selector}: {why}" if ok
+                    else f"Did not fill {selector}: {why}")
+
+        if action == "click":
+            selector = str(params.get("selector") or "").strip()
+            if not selector:
+                return "click needs a CSS selector."
+            if not page.click(selector):
+                return f"Nothing clickable matched {selector!r}."
+            return f"Clicked {selector}."
+
+        if action == "press":
+            key = str(params.get("key") or "").strip()
+            if not key:
+                return "press needs a key, e.g. Enter."
+            return (f"Pressed {key}." if page.press(key) else f"Could not press {key}.")
+
+        if action == "send":
+            # One intent, verified twice: the text is in the field, then it is in the
+            # conversation. A message cannot be taken back, so "sent" is only said
+            # when the text is observed in the page afterwards.
+            selector = str(params.get("selector")
+                           or 'div[role="textbox"], textarea').strip()
+            text = str(params.get("text") or "")
+            if not text:
+                return "send needs text."
+            ok, why = page.fill(selector, text)
+            if not ok:
+                return f"Not sent, the field did not take it: {why}"
+            if not page.press("Enter"):
+                return "Not sent, could not press Enter after filling the field."
+            if page.wait_for_text(text[:24], timeout_ms=int(params.get("timeout_ms") or 6000)):
+                return f"Sent and confirmed in {page.title()[:40]!r}: {_clean(text[:60])!r}"
+            return ("Pressed Enter with the text in the field, but the text is not in "
+                    "the conversation afterwards. Treat this as NOT sent.")
+
+        return (f"Unknown action {action!r}. Use probe, query, text, fill, click, press, "
+                f"send, launch or endpoint.")
+
+
+TOOL = {
+    "name": "app_dom",
+    "description": (
+        "The real DOM of an Electron or Chromium app, for the things their "
+        "accessibility tree does not publish. Use this for Discord, Slack, VS Code, "
+        "Spotify's desktop app, and anything else built on Chromium. "
+        "action=probe lists the URL, title and editable fields. action=query takes a "
+        "CSS selector. action=fill writes a field with real input events and reads it "
+        "back. action=send writes a message and confirms it appears in the "
+        "conversation, refusing to claim delivery otherwise. action=launch starts an "
+        "app with a debugging port, which an already-running copy does not have."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "action": {
+                "type": "STRING",
+                "description": "probe | query | text | fill | click | press | send | launch | endpoint",
+            },
+            "selector": {
+                "type": "STRING",
+                "description": "CSS selector, e.g. 'div[role=\"textbox\"]'",
+            },
+            "text": {
+                "type": "STRING",
+                "description": "Text to write, for fill and send",
+            },
+            "key": {
+                "type": "STRING",
+                "description": "Key to press, e.g. Enter",
+            },
+            "app": {
+                "type": "STRING",
+                "description": "For launch: app name, e.g. Discord",
+            },
+            "port": {
+                "type": "INTEGER",
+                "description": "CDP port (default 9222)",
+            },
+            "limit": {
+                "type": "INTEGER",
+                "description": "Maximum rows to return for query or text",
+            },
+            "timeout_ms": {
+                "type": "INTEGER",
+                "description": "For send: how long to wait for the message to appear",
+            },
+        },
+        "required": ["action"],
+    },
+    "handler": app_dom,
+}

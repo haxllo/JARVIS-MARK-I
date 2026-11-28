@@ -1,0 +1,271 @@
+"""
+L1: the application's real DOM, over the Chrome DevTools Protocol.
+
+Why this exists
+---------------
+The accessibility tree is a courtesy an application extends, and Electron apps
+extend it unevenly: Discord publishes its sidebar and refuses its composer, its
+search field and its conversation list. Everything built on that tree therefore
+works for some apps and not others, which is the per-application patching this
+project is trying to end.
+
+The debug protocol has no such gaps. Every element exists, by selector, with its
+value, and a field can be written with real input events so the framework behind it
+notices. That is the difference between "typed 8 units, target did not read them"
+and "the value is now this, read back and confirmed".
+
+Cost and shape
+--------------
+Playwright is used only as a CDP client (`connect_over_cdp`), so no browser binary
+is downloaded and nothing new is installed on the machine: it speaks to the Chromium
+the application already runs. The endpoint has to exist at launch time, which is why
+`launch_with_debug` exists here rather than advice in a document.
+
+Deliberate limits: this talks to Chromium. Native applications have no DOM and will
+always need the accessibility layer.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import subprocess
+import time
+import urllib.request
+
+try:
+    from playwright.sync_api import sync_playwright
+    _PW = True
+except Exception:                                              # noqa: BLE001
+    _PW = False
+
+DEFAULT_PORT = 9222
+
+
+def endpoint(port: int = DEFAULT_PORT) -> str | None:
+    """The CDP websocket for a port, or None when nothing is listening."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as r:
+            return json.loads(r.read()).get("webSocketDebuggerUrl")
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
+def available() -> bool:
+    return _PW
+
+
+# ── starting an application with a debug port ───────────────────────────────
+
+def _squirrel_args(exe: str, args: list[str]) -> list[str] | None:
+    """Electron apps packaged with Squirrel drop command line arguments.
+
+    Discord's Discord.exe is a 2 MB stub whose only job is to hand off to the real
+    binary through Update.exe; the flag passed to the stub is discarded and the port
+    never opens. Going through the updater is what makes the endpoint appear, and the
+    window then belongs to the same pid, which is what attachment needs.
+    """
+    root = os.path.dirname(os.path.dirname(exe))
+    updater = os.path.join(root, "Update.exe")
+    if not os.path.isfile(updater):
+        return None
+    return [updater, "--processStart", os.path.basename(exe),
+            "--process-start-args", " ".join(args)]
+
+
+def launch_with_debug(exe: str, port: int = DEFAULT_PORT,
+                      extra: list[str] | None = None) -> tuple[bool, str]:
+    """Start an Electron app so its DOM is reachable. Returns (ok, message)."""
+    if not os.path.isfile(exe):
+        return False, f"{exe} does not exist"
+
+    args = [f"--remote-debugging-port={port}"] + (extra or [])
+    argv = _squirrel_args(exe, args) or [exe, *args]
+    try:
+        subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as e:                                     # noqa: BLE001
+        return False, f"could not start {exe}: {e}"
+
+    for _ in range(20):
+        time.sleep(1.0)
+        if endpoint(port):
+            return True, f"debugging endpoint up on {port} (via {os.path.basename(argv[0])})"
+    return False, (f"{os.path.basename(exe)} started but nothing is listening on "
+                   f"{port}; this build may have remote debugging disabled")
+
+
+def find_exe(name: str) -> str | None:
+    """Best guess at an Electron app's executable, for the Squirrel launch path."""
+    local = os.environ.get("LOCALAPPDATA", "")
+    patterns = [
+        os.path.join(local, name, "app-*", f"{name}.exe"),
+        os.path.join(local, "Programs", name, f"{name}.exe"),
+        os.path.join(local, name, f"{name}.exe"),
+        os.path.join(os.environ.get("PROGRAMFILES", ""), name, f"{name}.exe"),
+    ]
+    for pattern in patterns:
+        hits = sorted(glob.glob(pattern))
+        if hits:
+            return hits[-1]
+    return None
+
+
+# ── talking to a page ───────────────────────────────────────────────────────
+
+class Page:
+    """One attached page, with the few operations a task actually needs."""
+
+    def __init__(self, browser, page):
+        self._browser = browser
+        self._page = page
+
+    # reading
+    def url(self) -> str:
+        try:
+            return self._page.url
+        except Exception:                                      # noqa: BLE001
+            return ""
+
+    def title(self) -> str:
+        try:
+            return self._page.title()
+        except Exception:                                      # noqa: BLE001
+            return ""
+
+    def query(self, selector: str, limit: int = 40) -> list[dict]:
+        """Elements matching a selector, with what identifies them."""
+        script = """
+        (args) => {
+          const [sel, lim] = args;
+          const out = [];
+          for (const el of document.querySelectorAll(sel)) {
+            if (out.length >= lim) break;
+            const box = el.getBoundingClientRect();
+            if (box.width < 2 || box.height < 2) continue;
+            out.push({
+              tag: el.tagName.toLowerCase(),
+              role: el.getAttribute('role') || '',
+              name: el.getAttribute('aria-label') || el.getAttribute('title') || '',
+              testid: el.getAttribute('data-testid') || '',
+              placeholder: el.getAttribute('placeholder') || '',
+              text: (el.innerText || '').trim().slice(0, 80),
+              value: ('value' in el ? el.value : (el.innerText || '')).slice(0, 120),
+              box: {x: Math.round(box.x), y: Math.round(box.y),
+                    w: Math.round(box.width), h: Math.round(box.height)}
+            });
+          }
+          return out;
+        }
+        """
+        try:
+            return self._page.evaluate(script, [selector, limit])
+        except Exception:                                      # noqa: BLE001
+            return []
+
+    def text(self, limit: int = 3000) -> str:
+        try:
+            return (self._page.inner_text("body") or "")[:limit]
+        except Exception:                                      # noqa: BLE001
+            return ""
+
+    # acting
+    def click(self, selector: str, timeout: int = 5000) -> bool:
+        try:
+            self._page.click(selector, timeout=timeout)
+            return True
+        except Exception:                                      # noqa: BLE001
+            return False
+
+    def fill(self, selector: str, text: str, timeout: int = 5000) -> tuple[bool, str]:
+        """Write a field and read it back.
+
+        Playwright dispatches the input events a framework listens for, which is the
+        trap this is here to avoid: assigning `value` leaves React or Vue showing the
+        right text while submitting the old one.
+        """
+        try:
+            self._page.fill(selector, text, timeout=timeout)
+        except Exception as e:                                 # noqa: BLE001
+            return False, f"could not write to {selector}: {str(e)[:120]}"
+        readback = self.query(selector, limit=1)
+        actual = readback[0].get("value", "") if readback else ""
+        if text and text not in str(actual):
+            return False, f"field holds {actual!r} after writing {text!r}"
+        return True, f"field holds {actual!r}"
+
+    def press(self, key: str) -> bool:
+        try:
+            self._page.keyboard.press(key)
+            return True
+        except Exception:                                      # noqa: BLE001
+            return False
+
+    def wait_for(self, selector: str, timeout_ms: int = 5000) -> bool:
+        try:
+            self._page.wait_for_selector(selector, timeout=timeout_ms)
+            return True
+        except Exception:                                      # noqa: BLE001
+            return False
+
+    def wait_for_text(self, needle: str, timeout_ms: int = 5000) -> bool:
+        deadline = time.time() + timeout_ms / 1000.0
+        while time.time() < deadline:
+            if needle.lower() in self.text(20000).lower():
+                return True
+            time.sleep(0.3)
+        return False
+
+    def close(self) -> None:
+        try:
+            self._browser.close()
+        except Exception:                                      # noqa: BLE001
+            pass
+
+
+class Attached:
+    """Context manager: `with attach(9222) as page:`."""
+
+    def __init__(self, port: int = DEFAULT_PORT):
+        self.port = port
+        self._pw = None
+        self.page: Page | None = None
+        self.error = ""
+
+    def __enter__(self) -> "Page | None":
+        if not _PW:
+            self.error = "playwright is not installed"
+            return None
+        ws = endpoint(self.port)
+        if not ws:
+            self.error = f"nothing is listening on {self.port}"
+            return None
+        try:
+            self._pw = sync_playwright().start()
+            browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{self.port}")
+            pages = [p for c in browser.contexts for p in c.pages]
+            if not pages:
+                self.error = "attached, but the app exposes no page"
+                return None
+            # The visible page is the one with content and a real title.
+            pages.sort(key=lambda p: (not p.url.startswith("http"),))
+            self.page = Page(browser, pages[0])
+            return self.page
+        except Exception as e:                                 # noqa: BLE001
+            self.error = f"could not attach: {str(e)[:160]}"
+            return None
+
+    def __exit__(self, *exc) -> None:
+        if self.page:
+            self.page.close()
+        if self._pw:
+            try:
+                self._pw.stop()
+            except Exception:                                  # noqa: BLE001
+                pass
+        return None
+
+
+def attach(port: int = DEFAULT_PORT) -> Attached:
+    return Attached(port)

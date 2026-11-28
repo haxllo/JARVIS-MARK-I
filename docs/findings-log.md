@@ -989,3 +989,32 @@ Three contract details, each discovered by getting them wrong:
 That last one is the honest boundary of this layer on Chromium: the accessibility
 tree lists the field and the click lands, and the text may not be read. It is one
 more argument for the CDP route, where typing is a DOM operation with a readback.
+
+---
+
+## X-031 The DOM answers the question the tree refuses
+
+**Order of business: settled. P1 is done.**
+
+Discord, same window, same moment:
+
+| Layer | Result for the message composer |
+|---|---|
+| Accessibility tree (L2) | role `textbox` returned nothing. Typing ended in `text_delivery_stalled` |
+| Chrome DevTools (L1) | `div role=textbox name="Message #general"`, box 1008x56, and writing to it read back `field holds 'jarvis-cdp-test'` |
+
+That is the whole argument for this layer in two lines. The tree is a courtesy an app
+extends unevenly; the DOM is not optional.
+
+Built as `core/cdp.py` (attach, launch with a debug port, query, fill with readback,
+press, wait) and `actions/app_dom.py` (probe, query, text, fill, click, press, send,
+launch, endpoint). Playwright is used only as a CDP client, so no browser is
+downloaded and the app's own Chromium does the work.
+
+`send` is one intent and two verifications: the field took the text, then the text
+appears in the conversation. Anything less is reported as not sent, because a message
+cannot be taken back.
+
+Kept from the previous two days, because they were right: attaching to a
+single-instance app needs the Squirrel updater path, an app already running has no
+port, and a stalled delivery is `unknown` rather than sent.
