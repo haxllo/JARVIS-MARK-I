@@ -51,6 +51,31 @@ Ordered by isolation and precision. A higher layer is preferred whenever it can 
 
 The selection rule: take the highest layer that can act **in the named application**. If that layer cannot, descend. Changing the application is not a permitted fallback at any layer; an unreachable application is reported as unreachable.
 
+## Reusing an existing driver
+
+The L1 layer does not need building. An open-source driver already provides it, from a pip wheel, under a permissive licence.
+
+| Project | Licence | What it provides |
+|---|---|---|
+| [trycua/cua](https://github.com/trycua/cua) | MIT | `cua-driver`, a bundled binary with 62 MCP tools: accessibility trees with numbered element refs, hidden launch, pid-scoped input, a synthetic cursor kept separate from the user's pointer, and browser control over CDP |
+| [microsoft/Hybrid-Computer-Use](https://github.com/microsoft/Hybrid-Computer-Use) | MIT | An MCP server exposing an `AX` channel (compact tree with short refs, up to 64 actions per call, returns a diff) and a `GUI` channel (screenshots, batched input). Reports 80.86% against 71.89% for Cua Driver on Windows Agent Arena |
+| [tropeai/trope-cua](https://github.com/tropeai/trope-cua) | MIT | Windows and macOS background driver returning an action receipt per call: `background_safe`, `cursor_moved`, `foreground_changed` |
+| [OpenAdaptAI/OpenAdapt](https://github.com/OpenAdaptAI/OpenAdapt) | MIT | Compiles a demonstration into a deterministic replay program with no model calls |
+
+Measured here with cua-driver 0.58.1, on Windows 11:
+
+- `launch_app` started Notepad with `active: false`, so the foreground window did not change.
+- `get_window_state` returned 189 elements with numbered references and the actions each one accepts (`invoke`, `set_value`, `toggle`, `scroll`).
+- `capture_mode` defaults to `ax`, meaning accessibility rather than pixels.
+- 62 tools are exposed, including `bring_to_front` as an explicit opt-in, so the non-activating path is the default rather than the exception.
+- `kill_app` refused a process it could not prove it had launched, which shows the safety rules are enforced rather than advisory.
+
+Decision: call the driver as a subprocess. Phase 1 becomes wiring rather than building, and the input-isolation requirement is satisfied by the driver rather than by the idle guard alone.
+
+### Redaction constraint
+
+A window's accessibility tree is the contents of that window. In the test above it contained the text of the open document and file names that are credentials. Everything the driver returns is destined for a language model, so the wrapper must cap the element count, cap the byte size, and redact credential-shaped strings before any of it leaves the process. This is a requirement of the integration.
+
 ## What each layer needs
 
 ### L0, process control
@@ -85,7 +110,7 @@ Built, and now gated. Every mutating verb refuses while the user is typing, and 
 
 Each phase is useful alone and testable alone.
 
-**Phase 1, accessibility driver.** Add `ui_scan`, `ui_invoke`, `ui_watch` on `pywinauto`'s UIA backend, plus a launch option that enables Chromium accessibility for applications JARVIS starts. Done when a native application can be driven by element name with no cursor movement, and a Chromium application launched with the flag can too.
+**Phase 1, accessibility driver.** Wrap `cua-driver` behind `ui_scan`, `ui_invoke` and `ui_watch`, with output capping and redaction. Done when a native application can be driven by element reference with no cursor movement and no focus change, and a Chromium application launched through the driver can too.
 
 **Phase 2, act by name.** Add an L2 verb that takes a description and performs the click, re-scanning to resolve the element first. Done when Spotify search and playback succeed by clicking a located element and confirming the track title in the window.
 
