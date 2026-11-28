@@ -27,12 +27,21 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import time
 import re
 import sys
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
+
+try:
+    from core import trace as _trace
+except Exception:                                             # noqa: BLE001
+    class _trace:                                             # type: ignore
+        @staticmethod
+        def tool_call(*_a, **_k):
+            pass
 
 _NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
 _DEFAULT_PARAMS = {"type": "OBJECT", "properties": {}}
@@ -100,12 +109,21 @@ class ActionRegistry:
         rec = self._actions.get(name)
         if rec is None or not rec.valid:
             return f"Action '{name}' is not available."
+        # One place sees every tool call with its arguments and its answer, which
+        # is what makes a live session debuggable from another window. The trace
+        # is optional and swallows its own errors.
+        started = time.monotonic()
         try:
-            return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
+            result = _call_handler(rec.handler, parameters, ctx or {}) or "Done."
         except Exception as e:
             self._logger(f"Action '{name}' crashed during run(): {e}")
             traceback.print_exc()
+            _trace.tool_call(name, parameters or {}, f"CRASHED: {e}",
+                             time.monotonic() - started)
             return f"Tool '{name}' failed: {e}"
+        _trace.tool_call(name, parameters or {}, str(result),
+                         time.monotonic() - started)
+        return result
 
 
 def _call_handler(fn: Callable, parameters: dict, ctx: dict) -> str:

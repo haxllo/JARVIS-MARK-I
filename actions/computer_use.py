@@ -237,6 +237,19 @@ def _do_act(params: dict) -> str:
     verb = str(params.get("verb") or "click").lower().strip()
 
     calls: list[tuple[str, dict, str]] = []
+
+    # Typing goes to whatever holds focus. Without a target, the characters are
+    # posted to the focused element of that process, which may be the track list
+    # rather than the search box, and the call still comes back successful. That
+    # is a silent no-op, and it is exactly what happened the first time this was
+    # used for real: "I have typed into the search bar" with nothing typed.
+    typed = str(params.get("text") or "") if verb == "type" else ""
+    if typed and params.get("ref"):
+        token, why = _token(params)
+        if token is None:
+            return why
+        calls.append(("click", {"element_token": token}, "focus the field"))
+
     if verb in ("click", "expand", "invoke", "toggle", "select"):
         token, why = _token(params)
         if token is None:
@@ -271,9 +284,15 @@ def _do_act(params: dict) -> str:
 
     for tool, payload, label in calls:
         first = dict(payload, pid=pid, delivery_mode="background")
+        if tool == "type_text":
+            # One key at a time: a search box that debounces or autocompletes
+            # drops a batched string, and the failure looks like the field
+            # ignoring the keystrokes entirely.
+            first.setdefault("delay_ms", 25)
         got = cua.call(tool, first, timeout=60)
         escalated = ""
-        if not got.get("ok") and str(got.get("code") or "") == "background_unavailable":
+        if not got.get("ok") and (got.get("escalate")
+                                  or str(got.get("code") or "") == "background_unavailable"):
             # The driver decides background is impossible, not us: Chromium and
             # a few native toolkits drop posted input. This is the one case
             # where the foreground has to move, and it moves back afterwards.
@@ -290,6 +309,13 @@ def _do_act(params: dict) -> str:
     # painted from the previous query. Polling for the text beats sleeping a
     # guessed interval, in both directions.
     want = str(params.get("await_text") or "").strip()
+    # A write that lands nowhere must not be reported as a write. If the caller
+    # did not say what to wait for, wait for the text it just set: it should be in
+    # the window afterwards, and if it is not, the keystrokes went elsewhere.
+    self_check = ""
+    if not want and verb in ("type", "set"):
+        self_check = str(params.get("text") or "").strip()[:40]
+        want = self_check
     timeout = max(1.0, float(params.get("timeout") or 8))
     deadline = time.time() + timeout
     after, appeared, waited = {}, False, 0.0
@@ -314,6 +340,10 @@ def _do_act(params: dict) -> str:
     if want:
         settled = (f"\n{'saw' if appeared else 'did NOT see'} {want!r} "
                    f"after {waited:.1f}s")
+    if self_check and not appeared:
+        settled += ("\nThe text never appeared in the window, so it did not land. "
+                    "Do not report this as done. Point ref at the input field and "
+                    "try again, or use verb=set for a native field.")
     return (f"{verb} -> {cua.scrub(str(win.get('title')))!r} pid {pid}"
             f"{escalated}{settled}{tail}")
 
@@ -385,6 +415,20 @@ def computer_use(parameters: dict, response=None, player=None,
                  session_memory=None) -> str:
     params = parameters or {}
     action = str(params.get("action", "")).lower().strip()
+
+    # The user needs to see which application is being touched. Without this the
+    # HUD stays silent while a tool drives a window, which reads as the assistant
+    # doing nothing at all.
+    def _say(msg: str) -> None:
+        try:
+            if player:
+                player.write_log(f"[App] {msg}")
+        except Exception:                                      # noqa: BLE001
+            pass
+
+    _say(" ".join(str(x) for x in (action,
+                                   params.get("window") or params.get("app")
+                                   or params.get("pid") or "") if x))
 
     if not _CUA:
         return "The desktop driver module is missing (core/cua.py)."

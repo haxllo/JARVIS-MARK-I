@@ -447,3 +447,52 @@ Worth noting the sentence that made this necessary to write carefully. "Run God'
 Plan by Drake in my Spotify" contains no playback word at all, so a guard keyed on
 `play|song|track` let it straight through. The rule had to be about imperatives,
 not about music.
+
+---
+
+## X-017 A refusal that arrives wearing success
+
+**Order of business: settled. This is the bug behind "it said it typed and nothing happened".**
+
+Reported live: the assistant said it had typed the query into Spotify's search
+box, the results never appeared, nothing in the window moved, and the synthetic
+cursor sat still. The query field was empty.
+
+The driver had answered honestly. `hotkey` and `type_text` on a Chromium surface
+return `ok` with `effect: "refused"`, `code: "background_unavailable"` and an
+explicit instruction to retry with `delivery_mode: "foreground"`. `core/cua.call`
+only looked at `status: refused`, so it marked the answer successful and the
+escalation ladder in `_do_act` never ran. The layer reported a delivered keystroke
+for an input the driver had declined to send.
+
+Two fixes. `cua.call` normalises `effect: refused` and `code:
+background_unavailable` into a failure and keeps the driver's own suggestion as
+the reason. `_do_act` escalates on that, so typing actually reaches the field.
+
+Verified afterwards on the same running Spotify: the query was typed, the results
+appeared, and the call reported `saw "Play God's Plan" after 1.4s`.
+
+The general lesson is the one this log keeps arriving at from different
+directions: a tool's success flag and its actual effect are different questions,
+and every layer that maps one to the other will eventually map a refusal to a
+success.
+
+---
+
+## X-018 Chromium drops background keyboard input entirely
+
+**Order by business: settled.**
+
+Related but distinct from the refusal above: even when the intent was understood,
+background delivery cannot work on a Chromium surface. `type_text` posts
+`WM_CHAR` to the focused window and the Electron content never receives it. A real
+foreground click does not help either, because the renderer still ignores posted
+input; only foreground delivery reaches it.
+
+Also found in the driver's own documentation and worth keeping: a search box that
+debounces or autocompletes drops a batched string, so `type_text` now sends one
+key at a time with `delay_ms` when it is used through `computer_use`.
+
+Consequence for the prompt: on Electron applications the first background attempt
+is still correct, because it tells us which surface we are on, but expecting the
+escalation is the norm rather than the exception there.

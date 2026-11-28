@@ -202,6 +202,22 @@ def call(tool: str, payload: dict | None = None, timeout: float = 60.0) -> dict:
     except Exception:                                          # noqa: BLE001
         return {"ok": False, "error": scrub(text)[:400]}
 
+    # A refusal is not always spelled `status: refused`. Key and text delivery on
+    # Chromium and Electron surfaces comes back as `ok` with
+    # `effect: "refused"` and `code: "background_unavailable"`, plus an explicit
+    # instruction to retry with foreground. Treating that as success is how an
+    # assistant ends up reporting that it typed into a search box it never
+    # touched, so it is normalised here rather than at each call site.
+    if isinstance(data, dict) and (
+            data.get("effect") == "refused"
+            or data.get("code") == "background_unavailable"):
+        data["ok"] = False
+        data["escalate"] = True
+        data["error"] = (data.get("suggestion")
+                         or (data.get("escalation") or {}).get("reason")
+                         or "this surface drops background input")
+        return data
+
     if isinstance(data, dict) and data.get("status") == "refused":
         refusal = data.get("refusal") or {}
         return {"ok": False,
