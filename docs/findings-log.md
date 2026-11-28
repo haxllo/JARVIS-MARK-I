@@ -791,3 +791,40 @@ use, not something to report to the person as a limitation.
 
 Verified both branches: with the wait forced to fail, the answer redirects to
 computer_use; with it succeeding, the click proceeds.
+
+---
+
+## X-026 What "the flow is not smooth" looked like in the log
+
+**Order of business: partly fixed, with one limit named.**
+
+The message session worked in the end and cost twenty-six tool calls to do it. The
+log shows three distinct causes.
+
+**The app published nothing, so every step was a guess.** Discord's window was down
+to zero elements by the time the request arrived, because it had been running since
+long before anything asked it for an interface. Everything after that was coordinate
+clicks at a message box located by trial: the same sentence typed four times, twice
+into nothing. `send_message` now checks first, recovers the application so its
+interface appears, and only falls back to the pointer path if that fails. Measured:
+Discord went from 0 to 235 elements in one recovery.
+
+**Repeating a failing call twenty-six times.** Nothing stopped it. `action_loader`
+now counts identical calls and, on the third, refuses and says the approach is not
+working and to read the window again or try a different element. Verified: the third
+identical call is refused.
+
+**Reporting keystrokes as delivery.** The pointer path pressed Return and announced
+success. It now reads the thread back and distinguishes three outcomes: the message
+is in the thread, it is not and the caller is told to treat it as unsent, or the app
+does not publish enough to say and the answer is "unverified" rather than "sent".
+
+**The limit, stated.** Discord does not publish its message box or its search field,
+so the label path cannot drive it yet: the tree it exposes is mostly sidebar. Sending
+there still depends on coordinates, now with confirmation before and after. That is
+a property of the application, not something a better wrapper can fix.
+
+Also fixed because it trained the reader to ignore it: `computer_control` reported
+"NO VISIBLE CHANGE" after every successful keystroke, because typing changes too few
+pixels for the cell comparison. Typing now says what it actually is, and points at
+reading the field back instead of pretending to have verified it.

@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import time
@@ -176,7 +177,126 @@ def _confirm_chat(app_name: str, receiver: str, tries: int = 4) -> tuple[bool, s
                    f"match {receiver!r}. Nothing was sent.")
 
 
+def _ax_available(app_name: str) -> bool:
+    """True when this app publishes a usable interface, so names beat coordinates."""
+    try:
+        from actions.computer_use import computer_use
+        out = computer_use({"action": "state", "window": app_name})
+        return not out.startswith("No window") and "publishes almost nothing" not in out
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+def _ax_find_best(app_name: str, needle: str) -> str:
+    """The closest thing on screen to a name, so a near miss can be reported."""
+    try:
+        from actions.computer_use import computer_use
+        out = computer_use({"action": "state", "window": app_name, "filter": needle})
+        rows = [l.strip() for l in out.splitlines() if l.strip().startswith(("Button", "ListItem", "Edit", "ComboBox", "DataItem", "Hyperlink"))]
+        return "; ".join(rows[:6])
+    except Exception:                                          # noqa: BLE001
+        return ""
+
+
+def _ax_send(app_name: str, receiver: str, message: str) -> str | None:
+    """Send by naming things instead of clicking at them.
+
+    The pointer path sent the same message four times and typed fragments of it
+    while guessing where the input box was. Names do not need to be guessed: the
+    conversation is a row with the person's name on it, and the input box is a
+    field the window publishes. Returns None when this app cannot be driven this
+    way, so the caller can decide what to do about it.
+    """
+    try:
+        from actions.computer_use import computer_use
+    except Exception:                                          # noqa: BLE001
+        return None
+
+    if not _ax_available(app_name):
+        return None
+
+    # 1. Open the conversation by name, searching first if it is not on screen.
+    opened = computer_use({"action": "act", "window": app_name, "verb": "click",
+                           "label": receiver})
+    if "Nothing in the window matches" in opened:
+        searched = False
+        for box in ("Search", "Find or start a conversation", "Search or start new chat"):
+            typed = computer_use({"action": "act", "window": app_name, "verb": "type",
+                                  "label": box, "text": receiver, "clear": "true"})
+            if "Nothing in the window matches" not in typed:
+                searched = True
+                break
+        if not searched:
+            return (f"Could not find a search box in {app_name}, so {receiver!r} could "
+                    f"not be opened. On screen: {_ax_find_best(app_name, receiver) or 'nothing named'}")
+        opened = computer_use({"action": "act", "window": app_name, "verb": "click",
+                               "label": receiver})
+        if "Nothing in the window matches" in opened:
+            return (f"{receiver!r} did not appear in {app_name} after searching. "
+                    f"Closest on screen: {_ax_find_best(app_name, receiver) or 'nothing named'}. "
+                    f"Nothing was sent.")
+
+    # 2. Type into the message field. It is the last editable field in the window,
+    # below the conversation, which is why it is picked from the end rather than
+    # the first Edit row the tree offers.
+    out = computer_use({"action": "state", "window": app_name})
+    fields = [l for l in out.splitlines()
+              if re.search(r'\[\d+\] (Edit|ComboBox)', l)]
+    for line in reversed(fields):
+        label = re.search(r'(Edit|ComboBox) "([^"]*)"', line)
+        if not label:
+            continue
+        typed = computer_use({"action": "act", "window": app_name, "verb": "type",
+                              "label": label.group(2), "text": message, "clear": "true"})
+        if "did NOT see" in typed or "Nothing in the window matches" in typed:
+            continue
+        pressed = computer_use({"action": "act", "window": app_name, "verb": "key",
+                                "label": label.group(2), "keys": "enter"})
+        if "Could not" in pressed:
+            continue
+        return f"Message sent to {receiver} via {app_name}, by name and confirmed in the field."
+
+    return (f"Opened {receiver!r} in {app_name} but found no message field to type "
+            f"into, so nothing was sent.")
+
+
+def _message_visible(app_name: str, message: str) -> bool | None:
+    """Is the message in the thread now? None when it cannot be read."""
+    try:
+        from actions.computer_use import computer_use
+    except Exception:                                          # noqa: BLE001
+        return None
+    needle = " ".join(message.split())[:32]
+    if not needle:
+        return None
+    out = computer_use({"action": "state", "window": app_name, "filter": needle})
+    if "publishes almost nothing" in out or out.startswith("No window"):
+        return None
+    if re.search(r"MATCHING .*: 0 of", out):
+        return False
+    return True
+
+
 def _desktop_send(app_name: str, receiver: str, message: str) -> str:
+    result = _ax_send(app_name, receiver, message)
+    if result is not None:
+        return result
+
+    # It is running but not publishing an interface, which is why the previous
+    # attempt at this drove it by clicking at coordinates: it typed the same
+    # message four times into the wrong place and half of them went nowhere.
+    # Restoring the interface is worth one restart, and it is the difference
+    # between a conversation and a guess.
+    try:
+        from actions.computer_use import computer_use
+        recovered = computer_use({"action": "recover", "app": app_name})
+        print(f"[SendMessage] {app_name}: {recovered[:120]}")
+        result = _ax_send(app_name, receiver, message)
+        if result is not None:
+            return result
+    except Exception as e:                                     # noqa: BLE001
+        print(f"[SendMessage] could not recover {app_name}: {e}")
+
     if not _open_app(app_name):
         return f"Could not open {app_name}."
 
@@ -192,9 +312,21 @@ def _desktop_send(app_name: str, receiver: str, message: str) -> str:
     _paste_text(message)
     time.sleep(0.2)
     pyautogui.press("enter")
-    time.sleep(0.3)
-    note = "" if not why else f" {why}"
-    return f"Message sent to {receiver} via {app_name}.{note}"
+    time.sleep(1.2)
+
+    # Typing and pressing Return is a claim about keystrokes. Whether the message
+    # is in the thread is a separate question, and the only one worth reporting.
+    visible = _message_visible(app_name, message)
+    if visible is True:
+        return f"Message sent to {receiver} via {app_name}, and it is in the thread."
+    if visible is False:
+        return (f"Typed {message[:40]!r} to {receiver!r} via {app_name} and pressed "
+                f"Return, but it does not appear in the thread. Treat this as NOT "
+                f"sent and say so.")
+    return (f"Typed to {receiver!r} via {app_name} and pressed Return. {app_name} "
+            f"does not publish enough of its window to confirm delivery, so this is "
+            f"unverified rather than confirmed.")
+
 
 def _send_whatsapp(receiver: str, message: str) -> str:
     return _desktop_send("WhatsApp", receiver, message)

@@ -127,9 +127,16 @@ def _pick(params: dict) -> tuple[dict | None, str]:
     # Prefer the foreground-most match, which is the one the user means when a
     # title fragment matches several.
     hits.sort(key=lambda w: (w.get("z_index") is None, w.get("z_index") or 0))
+    chosen = dict(hits[0])
+    if len(hits) > 1:
+        # Two windows whose titles both match means the name was not specific
+        # enough, and driving the wrong one looks exactly like a bug in the app.
+        # Say which was chosen and what the others were.
+        chosen["_others"] = [f"{cua.scrub(str(w.get('title')))!r} (pid {w.get('pid')})"
+                             for w in hits[1:5]]
     _LAST_WINDOW.clear()
     _LAST_WINDOW.update(hits[0])
-    return hits[0], ""
+    return chosen, ""
 
 
 def _brief(windows: list[dict]) -> str:
@@ -399,12 +406,15 @@ def _do_state(params: dict) -> str:
                 f"anything about what is in it.")
 
     tree = cua.cap_tree(raw)
+    others = win.get("_others") or []
+    note = ("\nOTHER MATCHING WINDOWS (not this one): " + ", ".join(others)
+            + "\nName the exact title if you meant a different one.") if others else ""
     return (
         f"WINDOW: {cua.scrub(str(got.get('window_title') or win.get('title')))!r}"
         f"  pid {pid}\n"
         f"SNAPSHOT: {snapshot}  ({total} elements)\n"
         f"Act on an element by label (its name), or narrow this with filter=...\n"
-        f"---\n{tree}"
+        f"---\n{tree}{note}"
     )
 
 

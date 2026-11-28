@@ -825,7 +825,15 @@ def computer_control(
     result = _dispatch(parameters, response=response, player=player,
                        session_memory=session_memory)
     if before is not None:
-        result += _describe_change(before, window)
+        if action in ("type", "smart_type", "copy", "paste"):
+            # Typing into a field changes a few dozen pixels, which the cell
+            # comparison does not consider a change, so it reported "nothing
+            # happened" after every successful keystroke. A verdict that is wrong
+            # half the time trains the reader to ignore it.
+            result += (" (typed; a text field does not register as a screen "
+                       "change, so read the field back to confirm)")
+        else:
+            result += _describe_change(before, window)
     return result
 
 

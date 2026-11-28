@@ -30,7 +30,9 @@ import inspect
 import time
 import re
 import sys
+import json
 import traceback
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -42,6 +44,8 @@ except Exception:                                             # noqa: BLE001
         @staticmethod
         def tool_call(*_a, **_k):
             pass
+
+_RECENT: deque = deque()
 
 _NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
 _DEFAULT_PARAMS = {"type": "OBJECT", "properties": {}}
@@ -112,6 +116,24 @@ class ActionRegistry:
         # One place sees every tool call with its arguments and its answer, which
         # is what makes a live session debuggable from another window. The trace
         # is optional and swallows its own errors.
+        # A model that keeps trying the same failing call is the most expensive
+        # behaviour in a live session: one logged message-send session issued the
+        # same click and type twenty-six times and typed a sentence into a field
+        # four separate times. After three identical attempts it gets told, in the
+        # result, that the approach is not working.
+        signature = f"{name}:{json.dumps(parameters or {}, sort_keys=True, default=str)}"
+        repeats = _RECENT.count(signature)
+        _RECENT.append(signature)
+        while len(_RECENT) > 12:
+            _RECENT.popleft()
+        if repeats >= 2:
+            _trace.trace("repeat", f"{name} attempted {repeats + 1} times")
+            return (f"Stopped before running {name} again: this exact call has "
+                    f"already been made {repeats + 1} times and did not work. Do not "
+                    f"repeat it. Change the approach: read the window again with "
+                    f"action=state, act on a different element, or say plainly what "
+                    f"is failing.")
+
         started = time.monotonic()
         try:
             result = _call_handler(rec.handler, parameters, ctx or {}) or "Done."
