@@ -155,6 +155,29 @@ def app_dom(parameters: dict, response=None, player=None,
                 return f"Nothing clickable matched {selector!r}."
             return f"Clicked {selector}."
 
+        if action == "click_text":
+            text = str(params.get("text") or "").strip()
+            if not text:
+                return "click_text needs text."
+            return (f"Clicked the element showing {text!r}."
+                    if page.click_text(text)
+                    else f"Nothing on the page shows {text!r} as clickable text.")
+
+        if action == "click_label":
+            label = str(params.get("label") or params.get("text") or "").strip()
+            if not label:
+                return "click_label needs a label."
+            return (f"Clicked the control named {label!r}."
+                    if page.click_label(label)
+                    else f"No button or labelled control is named {label!r}.")
+
+        if action == "click_in_row":
+            row = str(params.get("text") or "").strip()
+            if not row:
+                return "click_in_row needs the row's text."
+            ok, why = page.click_in_row(row, str(params.get("selector") or ""))
+            return why
+
         if action == "press":
             key = str(params.get("key") or "").strip()
             if not key:
@@ -191,7 +214,11 @@ TOOL = {
         "accessibility tree does not publish. Use this for Discord, Slack, VS Code, "
         "Spotify's desktop app, and anything else built on Chromium. "
         "action=probe lists the URL, title and editable fields. action=query takes a "
-        "CSS selector. action=fill writes a field with real input events and reads it "
+        "CSS selector. Prefer the name-based actions and avoid writing CSS: "
+        "click_text clicks the element showing some text, click_label clicks a control "
+        "by its accessible name, and click_in_row clicks a control inside the row that "
+        "contains some text, which is how you play a specific search result. "
+        "action=fill writes a field with real input events and reads it "
         "back. action=send writes a message and confirms it appears in the "
         "conversation, refusing to claim delivery otherwise. action=launch starts an "
         "app with a debugging port, which an already-running copy does not have."
@@ -201,7 +228,8 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "probe | query | text | fill | click | press | send | launch | endpoint",
+                "description": ("probe | query | text | fill | click | click_text | "
+                                "click_label | click_in_row | press | send | launch | endpoint"),
             },
             "selector": {
                 "type": "STRING",
@@ -209,7 +237,12 @@ TOOL = {
             },
             "text": {
                 "type": "STRING",
-                "description": "Text to write, for fill and send",
+                "description": ("Text to write for fill and send; the visible text to "
+                                "click for click_text; the row's text for click_in_row"),
+            },
+            "label": {
+                "type": "STRING",
+                "description": "For click_label: the accessible name, e.g. 'Play'",
             },
             "key": {
                 "type": "STRING",

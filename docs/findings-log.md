@@ -1116,3 +1116,36 @@ Also recorded from the same session, because it is the good news: Spotify went f
 search to playback in two calls, `type` then `click label="Play Living Life, In The
 Night - slowed"`, and the Discord message did eventually arrive through the tree plus
 the quick switcher. Both worked without the DOM route being available for Discord.
+
+---
+
+## X-035 Not a model problem: the DOM layer had no way to act by name
+
+**Order by business: settled, and it answers a fair question.**
+
+Asked whether the model is simply not intelligent enough. The log says no. It did the
+hard parts: started Spotify with a debug port, probed, guessed `input[type="combobox"]`,
+saw the field was not filled, tried `input[role="combobox"]`, which worked, typed, sent,
+and confirmed. Then it spent eight consecutive CSS guesses looking for "the play button
+for this song" in an app whose markup it has never seen, and finally opened a Google
+page, which is what giving up looks like from the outside.
+
+That is not intelligence failing. It is a layer that made the model responsible for
+knowing another company's internal selectors, which is unknowable and pointless.
+
+The tree had the right affordance all along: act on the element whose *name* is this.
+`core/cdp.py` now has it too:
+
+- `click_text(text)` clicks whatever shows that text
+- `click_label(label)` clicks a control by its accessible name
+- `click_in_row(row_text, control)` clicks a control **inside the row containing that
+  text**, which is the move that was missing: "the play button belonging to this song",
+  not "the play button"
+
+Measured after the change: `probe`, `fill`, `click_in_row` in three calls, and the
+window title became `Drake - God's Plan`. Eight guesses became three steps, and the
+same session that ended on a Google page now plays the song.
+
+The general rule this keeps confirming: when a model flails, look at what the tools let
+it express. If the only way to say "play this row" is a CSS selector invented from
+memory, flailing is the correct response to the tools, not a defect in the reasoning.

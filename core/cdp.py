@@ -307,6 +307,67 @@ class Page:
             return False, f"field holds {actual!r} after writing {text!r}"
         return True, f"field holds {actual!r}"
 
+    # acting by name, because a model should not have to write an app's markup
+    def click_text(self, text: str, timeout: int = 6000) -> bool:
+        """Click the first element whose visible text is this. No selector needed."""
+        try:
+            self._page.get_by_text(text, exact=False).first.click(timeout=timeout)
+            return True
+        except Exception:                                      # noqa: BLE001
+            return False
+
+    def click_label(self, label: str, timeout: int = 6000) -> bool:
+        """Click by accessible name: aria-label, or a button/role with that name."""
+        for build in (
+            lambda: self._page.get_by_role("button", name=label).first,
+            lambda: self._page.locator(f'[aria-label="{label}"]').first,
+            lambda: self._page.get_by_label(label).first,
+        ):
+            try:
+                build().click(timeout=timeout)
+                return True
+            except Exception:                                  # noqa: BLE001
+                continue
+        return False
+
+    def click_in_row(self, row_text: str, control: str = "", timeout: int = 6000) -> tuple[bool, str]:
+        """Click a control inside the row that contains some text.
+
+        This is the move the accessibility tree makes easy and raw CSS makes
+        miserable: "the play button belonging to this song", not "the play button".
+        Without it, a model writes selectors from memory, guesses eight times, and
+        then does something else entirely.
+        """
+        script = """
+        (args) => {
+          const [needle, ctrl] = args;
+          const wanted = needle.toLowerCase();
+          const rows = Array.from(document.querySelectorAll(
+            '[role="row"], [data-testid="tracklist-row"], li, article'));
+          for (const row of rows) {
+            const txt = (row.innerText || '').toLowerCase();
+            if (!txt.includes(wanted)) continue;
+            const target = ctrl ? row.querySelector(ctrl)
+                                : row.querySelector('button, [role="button"], a');
+            if (!target) continue;
+            const b = target.getBoundingClientRect();
+            if (b.width < 2 || b.height < 2) continue;
+            target.click();
+            return {clicked: true, row: (row.innerText || '').trim().slice(0, 80),
+                    control: ctrl || 'first button'};
+          }
+          return {clicked: false, rows: rows.length};
+        }
+        """
+        try:
+            got = self._page.evaluate(script, [row_text, control or ""])
+        except Exception as e:                                 # noqa: BLE001
+            return False, f"could not look for {row_text!r}: {str(e)[:100]}"
+        if got.get("clicked"):
+            return True, f"clicked {got.get('control')} inside {got.get('row')!r}"
+        return False, (f"no row containing {row_text!r} had a control to click "
+                       f"({got.get('rows')} rows were searched)")
+
     def press(self, key: str) -> bool:
         try:
             self._page.keyboard.press(key)
