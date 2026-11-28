@@ -299,6 +299,9 @@ JARVIS-MARK-I/
 ├── ui.py                     # PyQt6 HUD — avatar canvas, waveform, log panel, settings drawer, camera feed
 ├── setup.py                  # OS-aware installer (skips wrong-OS dependencies, checks your Python)
 ├── .gitignore                # Keeps your API key, TLS key and memories out of the repository
+├── build.py                  # Rebuilds dist/ without deleting the key, certs and memory the app wrote there
+├── docs/
+│   └── capability-goal.md      # What "do anything in any app" means here, the measured gaps, and the order to close them
 ├── plugins/
 │   ├── quiz.py               # Interactive quiz — JARVIS writes the questions, you answer on screen
 │   ├── document_review.py    # Contracts and policies in plain language, ordered by what matters
