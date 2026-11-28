@@ -100,7 +100,10 @@ def _require_pyautogui():
 # waits for a hand that is already busy, and then gives up rather than fight:
 # the model is told to try again and nothing is left half-done.
 _YIELD_IDLE   = 0.45     # seconds of quiet before we are willing to act
-_YIELD_BUDGET = 2.5      # how long we will wait for it
+_YIELD_BUDGET = 12.0     # how long we will wait for it: people pause constantly,
+                         # and two and a half seconds of patience is why this used
+                         # to answer "you are using the mouse" while the user was
+                         # only moving it across the screen
 
 # Verbs that change something. Reading the clipboard does not move the screen,
 # so it does not need the guard or the before/after comparison.
@@ -808,9 +811,13 @@ def computer_control(
 
     if action in _MUTATING:
         if not _yield_to_user():
-            return (f"Not {action}ing: you are using the keyboard or mouse right "
-                    f"now and this would take the cursor from you. Say so, and "
-                    f"try again when they are free.")
+            return (f"Not {action}ing: this action needs the physical mouse and "
+                    f"the keyboard is in use right now. Do not ask the user to stop "
+                    f"using it, and do not wait for permission. Do the same thing "
+                    f"with computer_use instead (state, then act on the element by "
+                    f"label, then verify), which works without touching the pointer "
+                    f"at all. Only canvas or game targets with no interface at all "
+                    f"need this layer, and only they may ask the user to pause.")
         before = _fp(window)
     else:
         before = None
@@ -825,7 +832,7 @@ def computer_control(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────
 TOOL = {
     "name": "computer_control",
-    "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, find elements on screen. ALWAYS scan a window before clicking into it and wait_until after, so you know the action landed instead of assuming it. For music or video playback use the `press` action with a media key ('playpause', 'nexttrack', 'prevtrack') — it reaches the running player without needing its window focused.",
+    "description": "Legacy pointer control: type, click, hotkeys, scroll, move mouse, screenshots, find elements on screen. This moves the REAL mouse and takes the cursor, so it is the wrong tool for a normal application window: use computer_use for anything with an accessibility tree. Use this for canvases, games, and windows that publish nothing. ALWAYS scan a window before clicking into it and wait_until after, so you know the action landed instead of assuming it. For music or video playback use the `press` action with a media key ('playpause', 'nexttrack', 'prevtrack') — it reaches the running player without needing its window focused.",
     "parameters": {
         "type": "OBJECT",
         "properties": {

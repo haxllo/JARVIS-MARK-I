@@ -758,3 +758,36 @@ So the hands-off feeling is a property of the old layer, and the migration away 
 it is what removes the constraint. Coordinate verbs remain for canvases and games,
 which have no accessibility tree, and they are now at least unable to click the app
 that is doing the clicking.
+
+---
+
+## X-025 Twelve seconds of patience instead of a refusal
+
+**Order of business: done.**
+
+Reported: it sometimes uses the old layer and then says the user is on the mouse, so
+it cannot do anything.
+
+Two things were wrong and only one of them was the guard. The budget for waiting was
+2.5 seconds, which is shorter than the pause between moving a mouse across a screen
+and clicking something. So the guard fired during ordinary use, and its message put
+the fault on the user: "you are using the keyboard or mouse right now, try again when
+they are free."
+
+The budget is now 12 seconds, which covers any natural pause. When it does give up,
+the message does not blame anyone and does not ask permission: it says this action
+needs the physical pointer, and to do the same job with `computer_use`, which needs
+no pointer at all. Only a canvas or a game has no alternative, and only those may ask
+the user to pause.
+
+The layer also stopped advertising itself as the general tool. Its description now
+says what it is: legacy pointer control that moves the real mouse, wrong for any
+window with an accessibility tree.
+
+The rule added to the prompt is the one that should have been there from the start:
+never ask the user to stop using their mouse, and never tell them their hands are the
+reason something did not happen. A tool refusing is information about which layer to
+use, not something to report to the person as a limitation.
+
+Verified both branches: with the wait forced to fail, the answer redirects to
+computer_use; with it succeeding, the click proceeds.

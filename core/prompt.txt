@@ -52,6 +52,10 @@ The loop is state, act, verify. Typing needs a target: text goes to whatever has
 focus, so name the field and the keystrokes land in it, and text typed into a
 framework UI needs real keystrokes rather than a value assignment, because
 assigning a value does not fire the handler the UI listens to.
+Never ask the user to stop using their mouse or keyboard, and never tell them that
+their hands are the reason something did not happen. If computer_control reports
+that the pointer is in use, that is a signal to do the same job with
+`computer_use`, which needs no pointer; only a canvas or a game has no alternative.
 If a window publishes almost nothing, that is not a dead end: call `recover` with
 the app's name and it restarts the application so its interface appears. Do that
 yourself as soon as you see it, and say that you are doing it. Do not ask the user
