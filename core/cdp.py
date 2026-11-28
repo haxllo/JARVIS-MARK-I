@@ -96,6 +96,34 @@ def launch_with_debug(exe: str, port: int = DEFAULT_PORT,
                    f"{port}; this build may have remote debugging disabled")
 
 
+def close_app(name: str) -> int:
+    """Ask every process of an app to close. Returns how many were asked."""
+    try:
+        import psutil
+    except Exception:                                          # noqa: BLE001
+        return 0
+    want = name.lower().replace(".exe", "")
+    asked = 0
+    for proc in psutil.process_iter(["name"]):
+        if want not in str(proc.info.get("name") or "").lower().replace(".exe", ""):
+            continue
+        try:
+            subprocess.run(["taskkill", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=15,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            asked += 1
+        except Exception:                                      # noqa: BLE001
+            pass
+    if asked:
+        for _ in range(20):
+            time.sleep(0.5)
+            alive = [p for p in psutil.process_iter(["name"])
+                     if want in str(p.info.get("name") or "").lower().replace(".exe", "")]
+            if not alive:
+                break
+    return asked
+
+
 def find_exe(name: str) -> str | None:
     """Best guess at an Electron app's executable, for the Squirrel launch path."""
     local = os.environ.get("LOCALAPPDATA", "")

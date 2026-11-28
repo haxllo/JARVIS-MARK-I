@@ -81,11 +81,30 @@ def app_dom(parameters: dict, response=None, player=None,
                 else f"Nothing is listening on {port}. The app must be launched with "
                      f"--remote-debugging-port={port} (action=launch does this).")
 
-    with cdp.attach(port) as page:
+    # An app that is already running has no debugging port, and that is the usual
+    # reason a call lands here. Asking the person to restart it themselves is the
+    # thing they complained about, so do it: close, relaunch with the flag, attach.
+    if cdp.endpoint(port) is None:
+        app = str(params.get("app") or "").strip()
+        if not app:
+            return (f"Nothing is listening on {port}, so this app was not started with "
+                    f"a debugging port, and no app name was given to restart. Pass "
+                    f"app=Discord (or whichever) and this will close and relaunch it.")
+        closed = cdp.close_app(app)
+        if not closed:
+            return f"{app} is not running. Use action=launch first."
+        exe = cdp.find_exe(app)
+        if not exe:
+            return f"Could not find {app}'s executable to relaunch it."
+        ok, why = cdp.launch_with_debug(exe, port)
+        if not ok:
+            return f"Restarted {app} to no effect: {why}"
+
+    attached = cdp.attach(port)
+    with attached as page:
         if page is None:
-            return (f"Could not attach: {getattr(page, 'error', '') or 'no page'}. "
-                    f"If action=endpoint says nothing is listening, launch the app "
-                    f"with action=launch first; an app already running has no port.")
+            return (f"Could not attach to the app on port {port}: "
+                    f"{attached.error or 'no page was exposed'}.")
 
         if action == "probe":
             boxes = page.query(str(params.get("selector") or

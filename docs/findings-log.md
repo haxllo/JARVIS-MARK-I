@@ -1018,3 +1018,42 @@ cannot be taken back.
 Kept from the previous two days, because they were right: attaching to a
 single-instance app needs the Squirrel updater path, an app already running has no
 port, and a stalled delivery is `unknown` rather than sent.
+
+---
+
+## X-032 "Having trouble connecting": three failures in one request
+
+**Order of business: two fixed, one open.**
+
+The request was to message someone on Discord. The log, in order:
+
+    22:37:46 send_message(Discord, phono4000, Hi)  -> Could not find a search box in Discord
+    22:37:48 send_message(... same ...)            -> Could not find a search box in Discord
+    22:37:50 app_dom(action=send, text=hi)         -> Could not attach: no page
+
+**First failure, fixed.** `send_message` tried the accessibility path, found no search
+box, and returned that as the answer instead of moving to the layer that can do it.
+The DOM layer existed by then and was never consulted.
+
+**Second failure, fixed.** `app_dom` said "Could not attach: no page", which is true
+and useless: the app had been opened by JARVIS with no debugging port, so there was
+nothing to attach to. It now reports the real error, and when the port is missing and
+an app name is given it closes the app, relaunches it with the flag and attaches,
+rather than telling the person to restart it themselves. That is the same principle as
+`recover`: the condition is detectable and the cure is known.
+
+**Third failure, open.** After those fixes, the launch itself stopped producing an
+endpoint. The exact command that worked earlier
+
+    Update.exe --processStart Discord.exe       --process-start-args "--remote-debugging-port=9222"
+
+now starts Discord with no endpoint answering on 9222, twenty and forty seconds later.
+Same argv, same executable, same machine. Discord updates itself on launch and the
+updater may be re-execing into a build that drops the flag, or the flag may be honoured
+only on a first run after an update. Unknown, and not guessed at.
+
+Consequence for the design: launching an app with a debug port is not dependable
+enough to be the only route into a Chromium app. The ladder needs both L1 and L2 for
+Electron apps, with L1 preferred when the endpoint exists, and the answer must say
+which one it used. That is already how `computer_use` reports `escalated`; `app_dom`
+needs the same honesty about `endpoint` versus `attached`.
