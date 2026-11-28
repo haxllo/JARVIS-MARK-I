@@ -467,7 +467,16 @@ def _rows(markdown: str) -> list[tuple[int, str, str]]:
     return out
 
 
-def _resolve_by_label(pid: int, window_id, label: str, role: str = "") -> tuple[str, str]:
+_VALUE = re.compile(r'value="([^"]*)"')
+
+
+def _value_of(line: str) -> str:
+    m = _VALUE.search(line or "")
+    return m.group(1) if m else ""
+
+
+def _resolve_by_label(pid: int, window_id, label: str,
+                      role: str = "") -> tuple[str, str, str]:
     """Turn a name into an element token, against a read taken right now.
 
     Acting on a row number assumes the view has not changed since it was read,
@@ -480,7 +489,7 @@ def _resolve_by_label(pid: int, window_id, label: str, role: str = "") -> tuple[
                    {"pid": pid, "window_id": window_id, "tree_format": "markdown"},
                    timeout=90)
     if not got.get("ok"):
-        return "", f"Could not read the window to find {label!r}: {got.get('error')}"
+        return "", f"Could not read the window to find {label!r}: {got.get('error')}", ""
 
     snapshot = got.get("snapshot_id") or ""
     rows = _rows(got.get("tree_markdown") or "")
@@ -509,10 +518,12 @@ def _resolve_by_label(pid: int, window_id, label: str, role: str = "") -> tuple[
                         key=lambda r: -sum(w in _flat(r[2]) for w in words))[:8]
         near = ", ".join(f"{r[1]} {r[2]!r}" for r in scored if r[2])
         return "", (f"Nothing in the window matches {label!r}. "
-                    f"Act on one of these by its exact name: {near}")
+                    f"Act on one of these by its exact name: {near}"), ""
 
-    row, _r, name = sorted(hits, key=rank)[0]
-    return f"{snapshot}:{row}", ""
+    row, _role, name = sorted(hits, key=rank)[0]
+    line = next((l for l in (got.get("tree_markdown") or "").splitlines()
+                 if _ROW.match(l) and _ROW.match(l).group(1) == str(row)), "")
+    return f"{snapshot}:{row}", "", line
 
 
 def _do_act(params: dict) -> str:
@@ -530,12 +541,24 @@ def _do_act(params: dict) -> str:
     # playlist twice, and finally invented a track URI because it could not tell
     # which of the things on screen was the song.
     label = str(params.get("label") or "").strip()
+    field_label = ""
     if label:
-        token, why = _resolve_by_label(pid, win.get("window_id"), label,
-                                       str(params.get("role") or ""))
+        token, why, line = _resolve_by_label(pid, win.get("window_id"), label,
+                                             str(params.get("role") or ""))
         if not token:
             return why
         params = dict(params, ref=token)
+
+        # Naming a field and then adding to what is already in it produces a
+        # compound query, and a search that guesses at the compound is why the
+        # previous song was still in the box when the next one was asked for.
+        # Typing into a named field replaces its content unless told otherwise.
+        if verb == "type":
+            field_label = label
+            existing = _value_of(line)
+            if (existing and not str(params.get("clear", "")).lower() in
+                    ("true", "1", "yes", "false", "0", "no")):
+                params = dict(params, clear="true")
 
     # Typing goes to whatever holds focus. Without a target, the characters are
     # posted to the focused element of that process, which may be the track list
@@ -574,8 +597,17 @@ def _do_act(params: dict) -> str:
         # previous query turns the next one into a compound that matches nothing,
         # and the empty result list looks like the app ignoring us.
         if str(params.get("clear", "")).lower() in ("true", "1", "yes"):
+            # Empty the field through the value interface first. Select-all then
+            # type is the textbook answer and it does not work here: a control+a
+            # posted at the window leaves a React input's own selection alone, so
+            # the next keystrokes append to the old query and the search runs on a
+            # compound of both songs.
+            token, _why = _token(params)
+            if token:
+                calls.append(("set_value", {"element_token": token, "value": ""},
+                              "empty the field"))
             calls.append(("hotkey", {"pid": pid, "keys": ["ctrl", "a"]},
-                          "select the existing text"))
+                          "select any remaining text"))
         calls.append(("type_text",
                       {"pid": pid, "text": str(params.get("text") or "")},
                       "type"))
@@ -676,6 +708,18 @@ def _do_act(params: dict) -> str:
     if want:
         settled = (f"\n{'saw' if appeared else 'did NOT see'} {want!r} "
                    f"after {waited:.1f}s")
+    if self_check and appeared and field_label:
+        rows_after = _rows(after.get("tree_markdown") or "")
+        want_field = _flat(field_label)
+        line = next((r for r in rows_after if _flat(r[2]) == want_field), None)
+        line_text = next((l for l in (after.get("tree_markdown") or "").splitlines()
+                          if _ROW.match(l) and line
+                          and _ROW.match(l).group(1) == str(line[0])), "")
+        actual = _value_of(line_text) if line_text else ""
+        if actual and _flat(actual) != _flat(self_check):
+            settled += (" The field now reads " + repr(actual) + " and not "
+                        + repr(self_check) + ", so the query is not what was "
+                        + "asked for. Clear it and retype.")
     if self_check and not appeared:
         settled += ("\nThe text never appeared in the window, so it did not land. "
                     "Do not report this as done. Point ref at the input field and "

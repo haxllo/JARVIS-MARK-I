@@ -642,3 +642,34 @@ cost the user two rounds of "try restarting it".
 Honest limit: the original opaque case could not be reproduced on demand, so the
 recovery path is verified as "closes, relaunches, counts elements, refuses when
 healthy", not as "fixes a window that is genuinely stuck".
+
+---
+
+## I-008 A named field is replaced, not appended to
+
+**Order of business: done.**
+
+Reported: asking for song after song left the previous title in the search box, and
+each new query was typed on top of the last one. It still found the song often
+enough to look like it worked, which is the worst kind of passing test.
+
+Two causes, found by watching the field's own value instead of the search results.
+
+`type` appended because nothing was clearing the box: the caller did not ask for a
+clear, and the layer took that to mean "append". Typing into a field that was named
+by name now replaces its content, because a name is how you identify a field in
+order to say what should be in it, not what should be added to it. An explicit
+`clear=false` still appends, for the case where that is what someone means.
+
+Select-all then type, the textbook answer, does not work on a React input: a
+`ctrl+a` posted at the window leaves the input's own selection untouched, so the
+keystrokes go after the old text. Emptying the value through the value interface
+first does work, and is now what happens before typing.
+
+The self-check also got stricter. It used to ask whether the text appeared
+anywhere in the window, which a compound query passes. It now reads the field back
+and compares: "the field now reads X and not Y, so the query is not what was asked
+for". That check is what turned an invisible accumulation into a visible one.
+
+Verified on a live Spotify: typing "unwritten" then "sicko mode" leaves the field
+reading exactly "sicko mode".
