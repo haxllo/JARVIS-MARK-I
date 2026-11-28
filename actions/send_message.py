@@ -134,6 +134,48 @@ def _search_in_app(query: str) -> None:
     _clear_and_paste(query)
     time.sleep(1.0)
 
+def _flat(text: str) -> str:
+    import re
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(text).lower()).split())
+
+
+def _confirm_chat(app_name: str, receiver: str, tries: int = 4) -> tuple[bool, str]:
+    """Check which conversation actually opened, before typing into it.
+
+    Sending is the one action here that cannot be undone by a retry, and the old
+    path opened whatever the search matched and then said "sent". A name that is a
+    prefix of somebody else, a nickname, or a group with the same word in it is
+    enough to deliver a private message to the wrong person.
+    """
+    try:
+        from actions.computer_use import computer_use
+    except Exception as e:                                     # noqa: BLE001
+        return True, f"(no way to confirm the chat: {e})"
+
+    want = _flat(receiver)
+    if not want:
+        return True, ""
+
+    for _ in range(tries):
+        out = computer_use({"action": "state", "window": app_name})
+        if out.startswith("No window") or "not available" in out[:60].lower():
+            # Unverifiable is not the same as fine. A message cannot be taken back,
+            # so a chat that cannot be checked does not get typed into.
+            return False, (f"{app_name} is not showing a readable window, so there "
+                           f"is no way to confirm which conversation is open.")
+        title = out.splitlines()[0].replace("WINDOW:", "").strip()
+        if want in _flat(title):
+            return True, ""
+        # The conversation header usually sits in the first rows of the tree.
+        head = " ".join(out.splitlines()[1:24])
+        if want in _flat(head):
+            return True, ""
+        time.sleep(1.2)
+
+    return False, (f"the conversation that opened is titled {title!r}, which does not "
+                   f"match {receiver!r}. Nothing was sent.")
+
+
 def _desktop_send(app_name: str, receiver: str, message: str) -> str:
     if not _open_app(app_name):
         return f"Could not open {app_name}."
@@ -141,13 +183,18 @@ def _desktop_send(app_name: str, receiver: str, message: str) -> str:
     time.sleep(1.0)
     _search_in_app(receiver)
     pyautogui.press("enter")
-    time.sleep(0.8)
+    time.sleep(1.2)
+
+    ok, why = _confirm_chat(app_name, receiver)
+    if not ok:
+        return f"Not sending to {receiver!r} via {app_name}: {why}"
 
     _paste_text(message)
     time.sleep(0.2)
     pyautogui.press("enter")
     time.sleep(0.3)
-    return f"Message sent to {receiver} via {app_name}."
+    note = "" if not why else f" {why}"
+    return f"Message sent to {receiver} via {app_name}.{note}"
 
 def _send_whatsapp(receiver: str, message: str) -> str:
     return _desktop_send("WhatsApp", receiver, message)

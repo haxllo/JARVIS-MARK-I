@@ -35,6 +35,12 @@ try:
 except Exception:
     _SCREEN_STATE = False
 
+try:
+    from core import own_window
+    _OWN_WINDOW = True
+except Exception:                                              # noqa: BLE001
+    _OWN_WINDOW = False
+
 def _base_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
@@ -388,8 +394,22 @@ def _smart_type(text: str, clear_first: bool = True) -> str:
     return f"Smart-typed: {text[:60]}{'…' if len(text) > 60 else ''}"
 
 
+def _own(x, y) -> str:
+    """A refusal when a coordinate lands on this application's own window.
+
+    See core/own_window.py: two blind clicks on the HUD muted the microphone that
+    had just been asked to listen.
+    """
+    if _OWN_WINDOW and x is not None and y is not None and own_window.contains(x, y):
+        return own_window.describe(x, y)
+    return ""
+
+
 def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
     _require_pyautogui()
+    refused = _own(x, y)
+    if refused:
+        return refused
     if x is not None and y is not None:
         pyautogui.click(x, y, button=button, clicks=clicks)
         return f"{'Double-c' if clicks == 2 else 'C'}licked ({x}, {y}) [{button}]"
@@ -451,12 +471,18 @@ def _scroll(direction: str = "down", amount: int = 3) -> str:
 
 def _move(x: int, y: int, duration: float = 0.3) -> str:
     _require_pyautogui()
+    refused = _own(x, y)
+    if refused:
+        return refused
     pyautogui.moveTo(x, y, duration=duration)
     return f"Mouse → ({x}, {y})"
 
 
 def _drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.5) -> str:
     _require_pyautogui()
+    refused = _own(x1, y1)
+    if refused:
+        return refused
     pyautogui.moveTo(x1, y1, duration=0.2)
     pyautogui.dragTo(x2, y2, duration=duration, button="left")
     return f"Dragged ({x1},{y1}) → ({x2},{y2})"

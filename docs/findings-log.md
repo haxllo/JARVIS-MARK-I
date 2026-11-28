@@ -701,3 +701,60 @@ so a crash does not leave invisible agents running on the machine.
 
 `read` returns only what is new since the previous read, because handing a model the
 whole transcript each time spends its context rereading its own conversation.
+
+---
+
+## X-023 The app must not aim at itself, and must not say "sent" without looking
+
+**Order of business: done. Issues 6 and 7.**
+
+**Aiming inwards.** After the accessibility path failed on a playlist, the assistant
+fell back to coordinate clicks and clicked (291, 871) twice with no idea what was
+underneath. Those coordinates were over its own microphone button, which muted it
+mid-sentence. The old guard in `computer_control` protects the user's hands; this is
+the other half, and `core/own_window.py` now enumerates every visible top-level
+window owned by this process and refuses any coordinate inside one of them.
+
+Implemented against Win32 directly rather than through the automation driver,
+because it has to work when the driver is unavailable and it sits on a path where a
+subprocess round trip would be unreasonable. Verified with a real window: a point
+in the middle refuses, a point far away is allowed.
+
+**Saying "sent".** `send_message` opened the app, searched the name, pressed Enter
+and typed the message, then reported success. Nothing checked which conversation
+had opened, and the interesting failure was reported live: a message went into the
+wrong group and the tool said it had arrived.
+
+It now reads the open window after the search and compares the name, by the window
+title and then by the conversation header. The three outcomes are kept apart on
+purpose:
+
+- matches, send
+- a readable chat that does not match, do not send, and say what did open
+- nothing readable at all, do not send, because unverifiable is not the same as fine
+
+A message cannot be taken back by a retry, so the uncertain case is refused rather
+than guessed. Verified: a Discord window titled "Friends - Discord" refuses a
+receiver of "Ferno4004" instead of typing into the Friends list.
+
+---
+
+## X-024 Two cursors, and only one of them is yours
+
+**Order of business: answered.**
+
+The question was whether the mouse has to be left alone while the assistant works.
+It depends on the layer, and the difference is real:
+
+- `computer_use` acts through the automation driver, which keeps its own synthetic
+  cursor and routes input via accessibility actions. The real pointer does not move
+  and the foreground window does not change, except in the one case where the driver
+  says background delivery is impossible and briefly raises the target.
+- `computer_control` is the older pyautogui layer. It moves the physical pointer,
+  which is why it has to refuse while the user is typing and why it felt like the
+  machine was being taken away.
+
+So the hands-off feeling is a property of the old layer, and the migration away from
+it is what removes the constraint. Coordinate verbs remain for canvases and games,
+which have no accessibility tree, and they are now at least unable to click the app
+that is doing the clicking.
