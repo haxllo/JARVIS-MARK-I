@@ -62,6 +62,46 @@ def field_for(app: str) -> str:
     return 'div[role="textbox"], textarea, input'
 
 
+# How to tell one attached app from another over the protocol: the targets each port
+# serves have URLs, and the URL says which application it is.
+_MARKS = {
+    "discord": ("discord.com", "discord"),
+    "spotify": ("spotify",),
+    "slack": ("slack.com", "slack"),
+    "code": ("workbench", "vscode"),
+    "vscode": ("workbench", "vscode"),
+    "teams": ("teams",),
+    "notion": ("notion",),
+    "figma": ("figma",),
+}
+
+
+def _targets(port: int) -> list[dict]:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as r:
+            data = json.loads(r.read())
+        return data if isinstance(data, list) else []
+    except Exception:                                          # noqa: BLE001
+        return []
+
+
+def endpoint_for(app: str) -> int | None:
+    """The port whose application is the one being asked for.
+
+    Discovering "any live endpoint" was wrong in a way that mattered: asked to drive
+    Discord, it found Spotify's port and reported Spotify's URL as Discord's. An app
+    is identified by what its targets say they are, not by being first.
+    """
+    key = app.lower().replace(".exe", "")
+    marks = next((m for name, m in _MARKS.items() if name in key or key in name), (key,))
+    for port in PORT_RANGE:
+        for target in _targets(port):
+            haystack = f"{target.get('url', '')} {target.get('title', '')}".lower()
+            if any(mark in haystack for mark in marks):
+                return port
+    return None
+
+
 def any_endpoint() -> tuple[int, str] | tuple[None, str]:
     """The first live debugging endpoint, and its port.
 

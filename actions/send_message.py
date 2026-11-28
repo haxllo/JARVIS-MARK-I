@@ -292,10 +292,19 @@ def _dom_send(app_name: str, receiver: str, message: str) -> str | None:
     except Exception:                                          # noqa: BLE001
         return None
 
-    reached = app_dom({"action": "probe", "app": app_name})
+    reached = app_dom({"action": "probe", "app": app_name, "port": 0})
     if reached.startswith(("Could not", "Nothing is", "Restarted", "CDP is not")):
         return None
     if "EDITABLE NODES: 0" in reached:
+        return None
+
+    # The page must be about the person being written to. The DOM route can type into
+    # whatever conversation is open, which is how a message reaches the wrong chat;
+    # without confirmation the caller falls back to the tree, which checks the title.
+    title_line = next((l for l in reached.splitlines() if l.startswith("TITLE:")), "")
+    url_line = next((l for l in reached.splitlines() if l.startswith("URL:")), "")
+    where = _flat(title_line + " " + url_line)
+    if _flat(receiver) not in where:
         return None
 
     # Open the conversation by URL when the app exposes channel routes, otherwise

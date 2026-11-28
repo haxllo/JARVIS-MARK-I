@@ -53,6 +53,9 @@ def app_dom(parameters: dict, response=None, player=None,
     action = str(params.get("action", "")).lower().strip()
     # Use whichever port is actually live rather than the one we assumed.
     port = int(params.get("port") or 0)
+    app_name = str(params.get("app") or "").strip()
+    if not port and app_name:
+        port = cdp.endpoint_for(app_name) or 0
     if not port:
         found, _why = cdp.any_endpoint()
         port = found or cdp.DEFAULT_PORT

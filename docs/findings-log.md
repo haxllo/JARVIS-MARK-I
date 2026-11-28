@@ -1090,3 +1090,29 @@ and the result rows came back reading `Living Life, In The Night · Song · Cher
 
 The pattern worth naming: three of these four were a route that could have worked but
 was pointed one digit, one attribute or one preference away from working.
+
+---
+
+## X-034 Asked to drive Discord, it answered with Spotify's page
+
+**Order by business: settled.**
+
+`app_dom probe` for Discord returned Spotify's URL and title. The port discovery added
+minutes earlier looked for "any live endpoint" and found 9223, which was Spotify, and
+then reported it as the app it had been asked for.
+
+An application is identified by what its targets say they are, not by being first.
+`endpoint_for(app)` now reads `/json/list` on each port and matches the URL and title
+against the app. Verified: Spotify resolves to 9223, Discord resolves to None, which is
+correct because its current build offers no endpoint.
+
+Second fix in the same area, and it is the dangerous one: the DOM route typed into
+whatever conversation happened to be open. `send_message` now requires the page to
+mention the person being written to before it will use that route, otherwise it falls
+back to the tree path, which checks the chat title. Writing into the wrong chat is the
+failure that cannot be undone.
+
+Also recorded from the same session, because it is the good news: Spotify went from
+search to playback in two calls, `type` then `click label="Play Living Life, In The
+Night - slowed"`, and the Discord message did eventually arrive through the tree plus
+the quick switcher. Both worked without the DOM route being available for Discord.
