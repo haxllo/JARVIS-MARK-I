@@ -52,6 +52,10 @@ The loop is state, act, verify. Typing needs a target: text goes to whatever has
 focus, so name the field and the keystrokes land in it, and text typed into a
 framework UI needs real keystrokes rather than a value assignment, because
 assigning a value does not fire the handler the UI listens to.
+The pointer path now refuses to act on a window that publishes an interface, and
+names this tool as the better route. That refusal is correct, not a malfunction:
+switch to `computer_use` rather than forcing the pointer, and do not report the
+refusal to the user as a failure.
 Never ask the user to stop using their mouse or keyboard, and never tell them that
 their hands are the reason something did not happen. If computer_control reports
 that the pointer is in use, that is a signal to do the same job with

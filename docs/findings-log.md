@@ -864,3 +864,36 @@ driver already speaks CDP through its browser tools; attaching to the app over a
 remote debugging port would expose the actual DOM instead of a partial accessibility
 tree. Whether Discord still permits a debugging port has to be tested, and the
 alternative is reading the screen with a vision model, which costs per call.
+
+---
+
+## X-028 The reason the pointer kept getting used, and the fix
+
+**Order by business: settled.**
+
+Asked directly: was the reason it does not use its own cursor fixed? It was not.
+The earlier change only refused a click that had no coordinates, which treated a
+symptom. The cause was that when the accessibility path could not resolve an
+element, the model reached for the pointer path, and the pointer path always said
+yes.
+
+It no longer does. Before moving the real mouse or typing into whatever holds focus,
+`computer_control` now asks how much the window in front publishes. Above twenty
+elements it refuses and says why:
+
+    Not using the pointer for this: 'Friends - Discord' publishes 234 elements, so
+    the same action can be done by name with computer_use ...
+
+Four cases verified: a window that publishes refuses the click and the type; a canvas
+window with three elements still allows both, because there is nothing to name; media
+keys are unaffected, since they target no window; and `force=true` overrides, for a
+canvas region inside an app that otherwise has a tree.
+
+The point is not to forbid the pointer. It is that a refusal which names the better
+route is the only reliable way to change which route gets taken, and the model had
+been choosing whichever one did not argue with it.
+
+Also confirmed by the person watching the screen: the quick-switcher text really does
+appear when typed. The tree simply cannot see it, which means a shortcut route can be
+working and unverifiable at the same time, and the answer has to say which of those it
+is.

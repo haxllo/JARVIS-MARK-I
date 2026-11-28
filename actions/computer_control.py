@@ -113,6 +113,53 @@ _MUTATING = {
 }
 
 
+# Actions that move the real pointer or type into whatever holds focus. When the
+# window underneath publishes an interface, these are the wrong tool: the same job
+# is done by naming an element, with no pointer and no guessing. The escape hatch is
+# an explicit force=true, for a canvas region inside an app that otherwise has a
+# tree.
+_AX_BETTER = {"click", "double_click", "right_click", "move", "drag", "scroll",
+              "type", "smart_type", "clear_field", "paste", "copy"}
+_AX_MIN_ELEMENTS = 20
+
+
+def _published_elements() -> tuple[int, str]:
+    """How much the window under the pointer publishes, and what it is called."""
+    try:
+        from actions.computer_use import _windows
+        from core import cua
+    except Exception:                                          # noqa: BLE001
+        return 0, ""
+    windows = [w for w in _windows() if w.get("title")]
+    if not windows:
+        return 0, ""
+    windows.sort(key=lambda w: (w.get("z_index") is None, w.get("z_index") or 0))
+    target = windows[0]
+    got = cua.call("get_window_state",
+                   {"pid": int(target.get("pid") or 0),
+                    "window_id": target.get("window_id"),
+                    "tree_format": "markdown"}, timeout=60)
+    if not got.get("ok"):
+        return 0, str(target.get("title") or "")
+    return int(got.get("total_element_count") or 0), str(got.get("window_title") or target.get("title") or "")
+
+
+def _prefer_ax(action: str, params: dict) -> str:
+    """Refuse the pointer path when the target window can be driven by name."""
+    if action not in _AX_BETTER:
+        return ""
+    if str(params.get("force", "")).lower() in ("true", "1", "yes"):
+        return ""
+    count, title = _published_elements()
+    if count < _AX_MIN_ELEMENTS:
+        return ""
+    return (f"Not using the pointer for this: {title!r} publishes {count} elements, "
+            f"so the same action can be done by name with computer_use "
+            f"(action=state, then act on the element's label, then verify). That "
+            f"route moves no cursor and cannot click the wrong thing. Use "
+            f"force=true only for a canvas region inside the window.")
+
+
 def _yield_to_user(seconds: float = _YIELD_BUDGET) -> bool:
     """Wait until the user has been hands-off a moment. False if they never were."""
     if not _SCREEN_STATE:
@@ -816,6 +863,9 @@ def computer_control(
     window = _target_window(params)
 
     if action in _MUTATING:
+        preferred = _prefer_ax(action, params)
+        if preferred:
+            return preferred
         if not _yield_to_user():
             return (f"Not {action}ing: this action needs the physical mouse and "
                     f"the keyboard is in use right now. Do not ask the user to stop "
