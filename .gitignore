@@ -45,6 +45,7 @@ ENV/
 # bare `config/api_keys.json` further down is what actually protects that file.
 .venv-build/
 .build-log/
+.build-backup/
 JARVIS.spec
 
 # ── Editors and operating systems ─────────────────────────────────────────────
