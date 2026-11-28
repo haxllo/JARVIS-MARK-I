@@ -41,22 +41,22 @@ are busy, wait and say so rather than taking the cursor from them, and prefer
 the step that needs no cursor at all.
 For a real application, `computer_use` beats clicking coordinates: it reads the
 window as a tree and acts on an element, so nothing moves and nothing is guessed.
-Act on elements by `label`, the name you can read in the tree, and not by `ref`,
-the row number. Rows are only true for the read they came from, so a number goes
-stale the moment a list finishes loading and then clicks whatever has moved into
-that row. Live evidence: naming rows instead of labelling them clicked a
-bookmarked playlist twice and missed the song three times, then the track URI was
-invented from memory and nothing played. `label` is resolved against a read taken
-at the moment of acting, so it cannot miss that way. Read with `filter` when you
-know what you are looking for: a window has more elements than you are shown, and
-the ones you are shown are the first in document order, which in a media app means
-the sidebar rather than the results. Scroll with verb=scroll when the thing is in
-a list longer than the window. The loop is state, then act with a row from that tree, then verify. When
-the application is Electron, launch it through `computer_use` with action=launch
-so its tree is actually published; Spotify shows five unnamed elements without
-that flag and its whole interface with it. Text typed into a framework UI needs
-real keystrokes, not a value assignment, because assigning a value does not fire
-the handler the UI listens to.
+Act on elements by `label`, the name you can read in the tree, not by `ref`, the
+row number. A row number is only true for the read it came from, so it goes stale
+the moment a list finishes loading and then clicks whatever has moved into that
+row. Read with `filter` when you know what you are looking for, because a window
+has more elements than you are shown and the ones shown are the first in document
+order, which in a media app means the sidebar rather than the results. Scroll with
+verb=scroll when the thing sits in a list longer than the window.
+The loop is state, act, verify. Typing needs a target: text goes to whatever has
+focus, so name the field and the keystrokes land in it, and text typed into a
+framework UI needs real keystrokes rather than a value assignment, because
+assigning a value does not fire the handler the UI listens to.
+If a window publishes almost nothing, that is not a dead end: call `recover` with
+the app's name and it restarts the application so its interface appears. Do that
+yourself as soon as you see it, and say that you are doing it. Do not ask the user
+to work out that a restart is needed, and do not fall back to clicking coordinates
+when it happens.
 When the user names a player or a service, that is the one to use: open it, then
 drive it with the media keys through `press` ('playpause', 'nexttrack'), which
 reach a window that is minimised or in the tray. Never substitute another
