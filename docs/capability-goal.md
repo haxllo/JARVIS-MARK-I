@@ -30,7 +30,9 @@ Windows exposes a structured control tree through UI Automation (UIA). A client 
 | Twitch in Helium | Chromium (`Chrome_WidgetWin_1`) | 48 | 26 |
 | Windows Terminal | `CASCADIA_HOSTING_WINDOW_CLASS` | 17 | 10 |
 
-Chromium-based applications publish that tree only when their renderer turns accessibility on. Websites usually do. Electron applications usually do not, and Spotify is one of them. The structured path, the one that would have worked, is closed for exactly the application the user asked for.
+Chromium builds that tree lazily and leaves it off by default. It materialises only when a Chromium switch forces it, when a screen reader announces itself through the accessibility COM contract, or when a client subscribes to automation events ([Chromium's Windows accessibility notes](https://www.chromium.org/developers/accessibility/windows-accessibility/)). A plain UI Automation query does not flip it, which is why a query that works on Notepad returns nothing here.
+
+Spotify is an Electron application, so it inherits that behaviour. The structured path, the one that would have worked, is closed for exactly the application the user asked for, and the tool has no way to notice that it is closed.
 
 The shipped control surface is `actions/computer_control.py`: 19 verbs, all of them `pyautogui` keystrokes and clicks. No action imports `pywinauto`'s UIA backend; `pywinauto` is declared in `requirements.txt` and used only by `actions/game_updater.py` to find a window. No Spotify integration exists anywhere in the tree.
 
@@ -63,7 +65,11 @@ No accessibility driver is exposed. `pywinauto` is already installed and its UIA
 
 Missing: three verbs. `ui_scan` returns the tree of a named window with roles, names and bounds. `ui_invoke` performs an action on a named element (invoke, set value, toggle, expand). `ui_watch` waits for an element to appear or a value to change.
 
-Chromium and Electron need accessibility switched on to publish the tree. For applications JARVIS launches, the launch flags are ours to choose. For applications already running, the flags are not, so those cases descend to L2.
+Chromium and Electron need accessibility switched on to publish the tree. For applications JARVIS launches, the flags are ours to choose: `--force-renderer-accessibility` was confirmed to work in Electron by the Electron maintainer ([electron/electron#2872](https://github.com/electron/electron/issues/2872)) and is the documented switch.
+
+Two consequences follow. Accessibility forced at launch yields a partial tree, and Chromium does not fire focus and event notifications reliably in that mode, so `ui_watch` cannot depend on them. And `PostMessage` key injection never reaches a Chromium renderer, because input travels through the system queue rather than the window message loop ([trycua/cua#1616](https://github.com/trycua/cua/issues/1616)), so a Chromium target always needs real system input for the typing half even when the tree is readable.
+
+For applications already running, the flags are not ours to set. Subscribing to automation events is the remaining in-process trigger, and whether that alone materialises an Electron tree is the experiment that decides the shape of Phase 1.
 
 ### L2, vision loop
 
@@ -100,13 +106,18 @@ Phase 2 carries the reference case. Phase 1 is first because it removes the curs
 
 The current implementation fails conditions 1, 3 and 4.
 
-## Open experiments
+## Settled and open questions
 
-These are unverified and each one can change the design.
+Settled, with sources.
 
-- Whether launching an Electron application with `--force-renderer-accessibility` publishes its tree to UIA. If it does, Phase 1 covers Spotify without any vision step.
-- Whether the playing track can be read without OAuth. Windows exposes media sessions through `SystemMediaTransportControls`; no current dependency binds to it, so this needs a new package.
-- Whether `PostMessage` key injection reaches Electron windows. Expected to fail, because the renderer handles input outside the message loop; unverified.
+- Forcing `--force-renderer-accessibility` does publish an Electron tree. It is partial, and focus events are not dependable in that mode.
+- `PostMessage` does not reach a Chromium renderer. Chromium targets need system input for typing regardless of what the tree says.
+- Browsers have a better route than either: a debug port and the Chrome DevTools Protocol, which is the same protocol Playwright drives.
+
+Open.
+
+- Whether subscribing to automation events alone materialises an Electron tree, which would let an already running Spotify be read without relaunching it. This decides whether Phase 1 covers the running case or only the launched case.
+- Whether the playing track can be read without OAuth. Windows exposes media sessions through `SystemMediaTransportControls`, and no current dependency binds to it.
 
 ## Costs and risks
 
