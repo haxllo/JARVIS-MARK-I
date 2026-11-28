@@ -29,6 +29,12 @@ try:
 except ImportError:
     _PYPERCLIP = False
 
+try:
+    from core import screen_state
+    _SCREEN_STATE = True
+except Exception:
+    _SCREEN_STATE = False
+
 def _base_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
@@ -78,6 +84,210 @@ def _safe_screenshot_path(requested: str | None) -> Path:
 def _require_pyautogui():
     if not _PYAUTOGUI:
         raise RuntimeError("PyAutoGUI not installed. Run: pip install pyautogui")
+
+
+# -- working with the user, not against them ---------------------------------
+#
+# Injected input and a human share one cursor and one focus. A click that
+# arrives mid-sentence lands in the wrong place and takes their focus with it,
+# which is what "it interrupts my work" means in practice. So a mutating action
+# waits for a hand that is already busy, and then gives up rather than fight:
+# the model is told to try again and nothing is left half-done.
+_YIELD_IDLE   = 0.45     # seconds of quiet before we are willing to act
+_YIELD_BUDGET = 2.5      # how long we will wait for it
+
+# Verbs that change something. Reading the clipboard does not move the screen,
+# so it does not need the guard or the before/after comparison.
+_MUTATING = {
+    "type", "smart_type", "click", "double_click", "right_click", "move",
+    "drag", "hotkey", "press", "scroll", "paste", "clear_field", "screen_click",
+}
+
+
+def _yield_to_user(seconds: float = _YIELD_BUDGET) -> bool:
+    """Wait until the user has been hands-off a moment. False if they never were."""
+    if not _SCREEN_STATE:
+        return True
+    end = time.time() + seconds
+    while time.time() < end:
+        idle = screen_state.idle_seconds()
+        if idle is None or idle >= _YIELD_IDLE:
+            return True
+        time.sleep(0.10)
+    return False
+
+
+def _fp(window: str = ""):
+    return screen_state.fingerprint(window) if _SCREEN_STATE else None
+
+
+def _describe_change(before, window: str = "", settle: float = 0.55) -> str:
+    """What actually happened, appended to the action's own answer.
+
+    This is the difference between reporting an action and reporting its
+    effect. A stale screen is the machine's own evidence that the keystroke
+    went somewhere else — and without it the assistant is free to narrate
+    success it never saw, which is exactly what it used to do.
+    """
+    if before is None or not _SCREEN_STATE:
+        return ""
+    time.sleep(settle)
+    moved = screen_state.changed(before, _fp(window))
+    if moved is None:
+        return ""
+    if moved:
+        return " [screen changed]"
+    return (" [NO VISIBLE CHANGE — this may not have landed. Do not tell the "
+            "user it worked until you have checked with wait_until or scan.]")
+
+
+def _target_window(params: dict) -> str:
+    """Which window this action is aimed at, if the model named one."""
+    return str(params.get("window", "") or "").strip()
+
+
+def _origin(window: str) -> tuple[int, int]:
+    """Screen position of the captured region's top-left corner."""
+    if _SCREEN_STATE:
+        rect = screen_state.capture_rect(window)
+        if rect:
+            return int(rect[0]), int(rect[1])
+    return 0, 0
+
+
+def _preflight(window: str = "") -> str | None:
+    """The first reason a look cannot happen, in the order it would fail.
+
+    Returned as a sentence for the user, because the alternative is what this
+    tool used to do: blame the window when the real problem was the key.
+    """
+    if not _SCREEN_STATE:
+        return ("screen capture is unavailable on this machine (mss or Pillow is "
+                "missing)")
+    if not _get_api_key():
+        return ("no API key is configured, so I cannot look at the screen at all")
+    if window and screen_state.window_rect(window) is None:
+        return (f"no window matching {window!r} is open — open or focus it first "
+                f"(open_app, or focus_window)")
+    return None
+
+
+def _vision(prompt: str, window: str, max_width: int = 1400) -> str | None:
+    """One look at the target window, answered as text."""
+    if not _SCREEN_STATE or not _get_api_key():
+        return None
+    shot = screen_state.grab(window=window, max_width=max_width)
+    if shot is None:
+        return None
+    data, mime, size = shot
+    try:
+        from google.genai import types as gtypes
+        from core import gemini
+        response = gemini.call(
+            [gtypes.Part.from_bytes(data=data, mime_type=mime),
+             prompt.format(w=size[0], h=size[1])],
+            tier=gemini.FAST, timeout_ms=25_000,
+        )
+        return (response.text or "").strip() if response is not None else None
+    except Exception as e:
+        print(f"[ComputerControl] vision failed: {e}")
+        return None
+
+
+_SCAN_PROMPT = (
+    "This is a screenshot of one application window, {w}x{h} pixels.\n"
+    "Describe it in exactly this shape and nothing else:\n"
+    "STATE: <one line: which app, which screen it is showing, what is selected "
+    "or focused, whether anything is loading>\n"
+    "ELEMENTS:\n"
+    "1. <role> \"<label or visible text>\" @ x,y\n"
+    "   (repeat, at most 14, most useful first: search fields, buttons, list "
+    "rows, menu items. x,y is the CENTRE of the element in the screenshot's "
+    "own pixels.)\n"
+    "If the window is blank, still loading, or shows no usable UI, write "
+    "STATE: EMPTY and stop."
+)
+
+_WAIT_PROMPT = (
+    "This is a screenshot of an application window, {w}x{h} pixels.\n"
+    "Is this present on it: {q}\n"
+    "Reply with ONLY the centre coordinates as x,y in the screenshot's pixels, "
+    "or the single word NOT_YET."
+)
+
+
+def _scan(window: str = "", question: str = "") -> str:
+    """Look at the target window: one state line, then a coordinate list.
+
+    The 'look' half of look-then-act. The old tool asked the model to click
+    things it had never been shown, which is how a four-step sequence like
+    "search, press enter, claim it is playing" could run without one of the
+    steps being checked.
+    """
+    why = _preflight(window)
+    if why:
+        return f"Cannot scan: {why}."
+    answer = _vision(_SCAN_PROMPT, window)
+    if not answer:
+        return ("Cannot scan: the capture or the vision call failed. That is a "
+                "fault, not an empty screen — say so rather than guessing.")
+
+    ox, oy = _origin(window)
+    if ox or oy:
+        answer += (f"\n(picture coordinates are offset by {ox},{oy} from the "
+                   f"screen — add it before clicking.)")
+
+    if question.strip():
+        extra = _vision(
+            "Look only at this screenshot and answer in one short sentence. "
+            "Question: " + question.strip(), window)
+        if extra:
+            answer += "\nANSWER: " + extra
+
+    flat = screen_state.brightness_report(window) if _SCREEN_STATE else None
+    if flat and flat["spread"] < 6:
+        answer += ("\nNOTE: the window is almost uniformly flat — it may still "
+                   "be loading or showing nothing.")
+    return answer
+
+
+def _wait_until(description: str, timeout: float = 10.0, window: str = "",
+                interval: float = 1.0) -> str:
+    """Poll the window until `description` appears. The verification primitive.
+
+    "I pressed enter" and "the track is playing" are different claims, and only
+    one of them is checkable. This checks, and says which.
+    """
+    if not description.strip():
+        return "wait_until needs a description of what to wait for."
+    why = _preflight(window)
+    if why:
+        return f"Cannot check: {why}."
+    timeout = max(1.0, min(60.0, float(timeout)))
+    interval = max(0.3, min(5.0, float(interval)))
+    ox, oy = _origin(window)
+
+    start = time.time()
+    attempts = 0
+    while time.time() - start < timeout:
+        attempts += 1
+        answer = _vision(_WAIT_PROMPT.replace("{q}", description), window)
+        if answer:
+            upper = answer.upper()
+            if "NOT_YET" not in upper and "NOT FOUND" not in upper:
+                match = re.search(r"(\d+)\s*,\s*(\d+)", answer)
+                took = time.time() - start
+                if match:
+                    x = int(match.group(1)) + ox
+                    y = int(match.group(2)) + oy
+                    return (f"Appeared after {took:.1f}s at {x},{y} "
+                            f"({attempts} check{'s' if attempts != 1 else ''}).")
+                return f"Appeared after {took:.1f}s: {answer}"
+        time.sleep(interval)
+
+    return (f"Still not there after {timeout:.0f}s and {attempts} checks: "
+            f"{description!r}. Whatever was meant to produce it probably did not "
+            f"happen — do not report it as done.")
 
 _FIRST_NAMES = [
     "Alex", "Jordan", "Taylor", "Morgan", "Casey", "Riley", "Drew", "Quinn",
@@ -342,52 +552,34 @@ def _focus_window(title: str) -> str:
 
     return f"focus_window: unknown OS '{os_name}'"
 
-def _screen_find(description: str) -> tuple[int, int] | None:
-    api_key = _get_api_key()
-    if not api_key:
-        print("[ComputerControl] ⚠️ No API key for screen_find")
+def _screen_find(description: str, window: str = "") -> tuple[int, int] | None:
+    """Where is this element? Coordinates are returned in *screen* pixels.
+
+    Captures the target window rather than the whole desktop when one is named:
+    the element is then large enough in the picture to be located precisely, and
+    the offset of the window itself is added back on so the answer can be
+    clicked.
+    """
+    if not description.strip() or _preflight(window):
         return None
 
-    try:
-        from google import genai
-        from google.genai import types as gtypes
+    prompt = (
+        "This is a screenshot of an application window, {w}x{h} pixels. "
+        "Locate the UI element described as: '" + description + "'. "
+        "Reply with ONLY its centre as x,y in the screenshot's pixels. "
+        "If it is not visible, reply: NOT_FOUND"
+    )
+    text = _vision(prompt, window)
+    if not text or "NOT_FOUND" in text.upper():
+        return None
 
-        _require_pyautogui()
-        w, h  = pyautogui.size()
-        img   = pyautogui.screenshot()
-        buf   = io.BytesIO()
-        img.save(buf, format="PNG")
-        image_bytes = buf.getvalue()
+    match = re.search(r"(\d+)\s*,\s*(\d+)", text)
+    if not match:
+        return None
+    ox, oy = _origin(window)
+    return int(match.group(1)) + ox, int(match.group(2)) + oy
 
-        prompt = (
-            f"This is a screenshot of a {w}×{h} pixel screen. "
-            f"Locate the UI element described as: '{description}'. "
-            f"Reply with ONLY the center coordinates as: x,y "
-            f"If the element is not visible, reply: NOT_FOUND"
-        )
-
-        from core import gemini
-        response = gemini.call(
-            [gtypes.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt],
-            tier=gemini.FAST, timeout_ms=20_000,
-        )
-        if response is None:
-            return None
-
-        text = (response.text or "").strip()
-        if "NOT_FOUND" in text.upper():
-            return None
-
-        match = re.search(r"(\d+)\s*,\s*(\d+)", text)
-        if match:
-            return int(match.group(1)), int(match.group(2))
-
-    except Exception as e:
-        print(f"[ComputerControl] ⚠️ screen_find failed: {e}")
-
-    return None
-
-def computer_control(
+def _dispatch(
     parameters: dict,
     response=None,
     player=None,
@@ -412,6 +604,12 @@ def computer_control(
       field         : memory field name for user_data
       clear_first   : bool, clear field before typing (default: true)
       path          : save path for screenshot (must be inside home dir)
+      window        : window title fragment to LOOK AT. Highly recommended for
+                      scan / wait_until / screen_find / screen_click: the capture
+                      is then that window at usable size instead of the desktop
+      question      : optional extra question for scan
+      timeout       : seconds for wait_until (default 10)
+      interval      : seconds between wait_until checks (default 1)
 
     Actions:
       type          — type text at cursor
@@ -434,6 +632,16 @@ def computer_control(
       screen_click  — AI element finder + click
       random_data   — generate fake form data
       user_data     — pull real data from memory
+      scan          — LOOK FIRST: screenshot the window, return its state and a
+                      numbered list of elements with coordinates
+      wait_until    — CHECK AFTER: poll until something appears, or report that
+                      it never did
+
+    Working on screen, in order: focus_window → scan → act → wait_until.
+    Mutating actions reply with [screen changed] or [NO VISIBLE CHANGE], and
+    refuse to fire while the user is typing. Never tell the user an action
+    worked on the strength of having called it — wait_until or scan is what
+    proves it.
     """
     params = parameters or {}
     action = params.get("action", "").lower().strip()
@@ -498,13 +706,23 @@ def computer_control(
         if action == "screenshot":
             return _screenshot(params.get("path"))
 
+        if action == "scan":
+            return _scan(_target_window(params), params.get("question", ""))
+
+        if action == "wait_until":
+            return _wait_until(params.get("description", ""),
+                               params.get("timeout", 10.0),
+                               _target_window(params),
+                               params.get("interval", 1.0))
+
         if action == "screen_find":
-            coords = _screen_find(params.get("description", ""))
+            coords = _screen_find(params.get("description", ""),
+                                  _target_window(params))
             return f"{coords[0]},{coords[1]}" if coords else "NOT_FOUND"
 
         if action == "screen_click":
             desc   = params.get("description", "")
-            coords = _screen_find(desc)
+            coords = _screen_find(desc, _target_window(params))
             if coords:
                 time.sleep(0.2)
                 _click(x=coords[0], y=coords[1])
@@ -545,16 +763,56 @@ def computer_control(
         return f"computer_control '{action}' failed: {e}"
 
 
-# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+def computer_control(
+    parameters: dict,
+    response=None,
+    player=None,
+    session_memory=None,
+) -> str:
+    """Look-then-act wrapper around `_dispatch`.
+
+    Every mutating verb now has three things it did not have before: it waits
+    for the user to stop typing, it records what the screen looked like first,
+    and it reports whether the screen actually moved. The verbs themselves are
+    unchanged.
+    """
+    params = parameters or {}
+    action = str(params.get("action", "")).lower().strip()
+    window = _target_window(params)
+
+    if action in _MUTATING:
+        if not _yield_to_user():
+            return (f"Not {action}ing: you are using the keyboard or mouse right "
+                    f"now and this would take the cursor from you. Say so, and "
+                    f"try again when they are free.")
+        before = _fp(window)
+    else:
+        before = None
+
+    result = _dispatch(parameters, response=response, player=player,
+                       session_memory=session_memory)
+    if before is not None:
+        result += _describe_change(before, window)
+    return result
+
+
+# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────
 TOOL = {
     "name": "computer_control",
-    "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, find elements on screen. For music or video playback use the `press` action with a media key ('playpause', 'nexttrack', 'prevtrack') — it reaches the running player without needing its window focused.",
+    "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, find elements on screen. ALWAYS scan a window before clicking into it and wait_until after, so you know the action landed instead of assuming it. For music or video playback use the `press` action with a media key ('playpause', 'nexttrack', 'prevtrack') — it reaches the running player without needing its window focused.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | screen_find | screen_click | random_data | user_data"
+                "description": (
+                    "type | smart_type | click | double_click | right_click | hotkey | "
+                    "press | scroll | move | copy | paste | screenshot | wait | "
+                    "clear_field | focus_window | scan | wait_until | screen_find | "
+                    "screen_click | random_data | user_data. "
+                    "Use 'scan' to look at a window and get element coordinates, "
+                    "and 'wait_until' to confirm an action actually took effect."
+                )
             },
             "text": {
                 "type": "STRING",
@@ -616,6 +874,27 @@ TOOL = {
             "path": {
                 "type": "STRING",
                 "description": "Save path for screenshot"
+            },
+            "window": {
+                "type": "STRING",
+                "description": (
+                    "Window title fragment to look at, e.g. 'Spotify'. Use it for "
+                    "scan, wait_until, screen_find and screen_click: the capture is "
+                    "then that window at a readable size instead of the whole "
+                    "desktop, and coordinates come back in screen pixels."
+                )
+            },
+            "question": {
+                "type": "STRING",
+                "description": "Extra question to answer about the window, for scan"
+            },
+            "timeout": {
+                "type": "NUMBER",
+                "description": "Seconds to keep checking, for wait_until (default 10)"
+            },
+            "interval": {
+                "type": "NUMBER",
+                "description": "Seconds between checks, for wait_until (default 1)"
             }
         },
         "required": [
