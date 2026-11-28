@@ -607,3 +607,38 @@ driven and not to claim anything about what is in it.
 
 The pattern across all three: the layer was answering questions the assistant had
 not asked, and staying silent about the one thing it needed to know.
+
+---
+
+## I-007 The recovery the user kept having to suggest
+
+**Order of business: done, with one belief corrected by testing.**
+
+Reported: "it's clean only when it restarts, and I'm the one who has to suggest it."
+Fair. The condition is detectable, the cure was already known, and making the
+person work it out is work this layer should do itself.
+
+`action=recover` closes the application and relaunches it so its interface
+appears, then proves it worked by counting elements in the new window. It refuses
+to restart anything that is already readable, which the first version did not do:
+that version threw away a working 233 element window and took 42 seconds to do it.
+It now answers in under two seconds when nothing needs fixing, and the closings are
+graceful first, `/F` only after twelve seconds of refusal.
+
+**The belief that testing corrected.** The earlier entry treated
+`--force-renderer-accessibility` as the only way to make an Electron interface
+appear. Starting Spotify plainly, with no flag and a fresh process, published 184
+elements, because the driver's own query is enough to make Chromium build a tree
+once it is asked. So the flag is a reliable trigger, not the sole one, and the
+difference between the user's opaque window and a readable one is more likely to be
+when the request arrived than which arguments were used.
+
+Consequence for the design: try again before restoring. `state` waits for a thin
+tree by itself, and only after that does it tell the caller to recover. The one
+thing not to do is declare an application undriveable after a single read taken
+while it was still starting, which is what happened on the previous attempt and
+cost the user two rounds of "try restarting it".
+
+Honest limit: the original opaque case could not be reproduced on demand, so the
+recovery path is verified as "closes, relaunches, counts elements, refuses when
+healthy", not as "fixes a window that is genuinely stuck".

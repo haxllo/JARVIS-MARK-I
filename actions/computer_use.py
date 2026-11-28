@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 
 try:
@@ -207,6 +208,118 @@ def _do_launch(params: dict) -> str:
     return f"Launched {name}{note}, pid {pid}."
 
 
+def _pid_of(name: str) -> list[int]:
+    """Process ids whose executable matches an app name."""
+    if not _PSUTIL:
+        return []
+    want = name.lower().replace(".exe", "")
+    out = []
+    for proc in psutil.process_iter(["name"]):
+        exe = str(proc.info.get("name") or "").lower().replace(".exe", "")
+        if exe == want or (want in exe and len(want) > 3):
+            out.append(proc.pid)
+    return out
+
+
+def _window_pids() -> dict:
+    return {int(w.get("pid") or 0): w for w in _windows()}
+
+
+def _element_count(win: dict) -> int:
+    got = cua.call("get_window_state",
+                   {"pid": int(win.get("pid") or 0),
+                    "window_id": win.get("window_id"),
+                    "tree_format": "markdown"}, timeout=90)
+    return int(got.get("total_element_count") or 0) if got.get("ok") else 0
+
+
+def _close_pid(pid: int) -> bool:
+    """Ask a window to close, and insist only if it will not.
+
+    `taskkill` without /F posts WM_CLOSE, the same thing clicking the X does, so
+    the application saves its state. Force-killing a music player loses the queue,
+    which makes it the fallback rather than the first move.
+    """
+    def gone() -> bool:
+        if not _PSUTIL:
+            return True
+        try:
+            return not psutil.Process(pid).is_running()
+        except Exception:                                      # noqa: BLE001
+            return True
+
+    for force_after in (0, 12):
+        try:
+            subprocess.run(["taskkill", "/PID", str(pid),
+                            *(["/F"] if force_after else [])],
+                           capture_output=True, timeout=15,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception:                                      # noqa: BLE001
+            return False
+        for _ in range(force_after or 12):
+            time.sleep(0.5)
+            if gone():
+                return True
+    return gone()
+
+
+def _do_recover(params: dict) -> str:
+    """Close and relaunch an application that is running without an interface.
+
+    The reported experience was that Spotify works only after a restart, and the
+    person using it is the one who works out that a restart is needed. The
+    condition can be detected, the cure is known, so this does both and says which
+    happened. It also refuses to restart an app that is already readable, because
+    the first version did that and threw away a working window.
+    """
+    name = str(params.get("window") or params.get("app") or "").strip()
+    if not name:
+        return "recover needs the app name, e.g. app=Spotify."
+
+    pids = _pid_of(name)
+    if not pids:
+        return f"{name} is not running. Use action=launch to start it."
+
+    open_windows = [w for pid, w in _window_pids().items() if pid in pids]
+    if open_windows:
+        best = open_windows[0]
+        count = _element_count(best)
+        if count >= 8:
+            return (f"{name} already publishes {count} elements, so nothing was "
+                    f"restarted. Its window is "
+                    f"{cua.scrub(str(best.get('title')))!r} (pid {best.get('pid')}). "
+                    f"Read it with action=state.")
+
+    closed = [pid for pid in pids if _close_pid(pid)]
+    if not closed:
+        return (f"Could not close {name} (pid {pids[0]}), so it cannot be restarted "
+                f"and stays undriveable until it is restarted by hand.")
+
+    # A closed Spotify can relaunch itself into the tray, so wait for the process
+    # to actually be gone before starting a fresh one with the flag.
+    for _ in range(20):
+        if not _pid_of(name):
+            break
+        time.sleep(0.5)
+    time.sleep(1.0)
+
+    launched = _do_launch(dict(params, app=name, force_accessibility="true"))
+
+    for _ in range(15):
+        time.sleep(1.0)
+        wins = [w for pid, w in _window_pids().items() if pid in _pid_of(name)]
+        if wins and _element_count(wins[0]) >= 8:
+            _LAST_WINDOW.clear()
+            _LAST_WINDOW.update(wins[0])
+            return (f"Restarted {name}. Window "
+                    f"{cua.scrub(str(wins[0].get('title')))!r} "
+                    f"(pid {wins[0].get('pid')}) now publishes "
+                    f"{_element_count(wins[0])} elements and can be driven. {launched}")
+
+    return (f"Restarted {name}, but no readable window appeared within 15s. "
+            f"Report this as not working rather than guessing. {launched}")
+
+
 def _do_state(params: dict) -> str:
     win, why = _pick(params)
     if win is None:
@@ -279,9 +392,11 @@ def _do_state(params: dict) -> str:
         return (f"WINDOW: {cua.scrub(str(got.get('window_title') or win.get('title')))!r}"
                 f"  pid {pid}\nSNAPSHOT: {snapshot}  ({total} elements)\n"
                 f"This window publishes almost nothing, so it cannot be driven by "
-                f"its interface. It may still be starting, or it may need launching "
-                f"through action=launch with accessibility forced on. Do not act on "
-                f"it and do not claim anything about what is in it.")
+                f"its interface, because it was started without accessibility "
+                f"enabled. Call action=recover with the same app name: that closes "
+                f"and relaunches it so the interface appears, and it is the only "
+                f"thing that fixes this. Do not act on this window and do not claim "
+                f"anything about what is in it.")
 
     tree = cua.cap_tree(raw)
     return (
@@ -663,11 +778,14 @@ def computer_use(parameters: dict, response=None, player=None,
         return _do_apps(params)
     if action == "launch":
         return _do_launch(params)
+    if action == "recover":
+        return _do_recover(params)
     if action == "act":
         return _do_act(params)
     if action == "verify":
         return _do_verify(params)
-    return f"Unknown action {action!r}. Use state, act, verify, apps or launch."
+    return (f"Unknown action {action!r}. Use state, act, verify, apps, launch "
+            f"or recover.")
 
 
 TOOL = {
@@ -687,7 +805,7 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "state | act | verify | apps | launch",
+                "description": "state | act | verify | apps | launch | recover",
             },
             "window": {
                 "type": "STRING",
