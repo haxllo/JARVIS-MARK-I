@@ -1149,3 +1149,40 @@ same session that ended on a Google page now plays the song.
 The general rule this keeps confirming: when a model flails, look at what the tools let
 it express. If the only way to say "play this row" is a CSS selector invented from
 memory, flailing is the correct response to the tools, not a defect in the reasoning.
+
+---
+
+## I-010 The sequence I could run by hand is now one action
+
+**Order of business: done, and it is the answer to "it needs babysitting".**
+
+Fair complaint, and accurate: the same request worked when driven by hand and failed
+when left to the assistant. The reason is not competence, it is that every success was
+a *sequence* five details long, and the assistant was given the five details instead of
+the sequence.
+
+`app_dom action=play` is that sequence, written once:
+
+1. fill the app's search field with the song name
+2. wait for results
+3. click the control inside the row whose text matches, preferring a play control
+   rather than whatever button comes first
+4. confirm from the player's own play/pause button, whose label is "Pause" only while
+   audio runs, and press it once if the row opened without starting
+5. answer with what it observed, or say plainly that it is not playing
+
+Three details were found by getting them wrong, and they are the difference between
+"clicked something" and "the song is playing":
+
+- the first button in a row is a like or a drag handle, not play
+- the window title carries the search query too, so it reports "playing" for a paused
+  player; the transport button does not lie
+- the transport button is frequently behind an overlay, so a clean click failure means
+  "forced click, then a DOM click", not "unclickable"
+
+Verified: `Playing "God's Plan Drake": the player is running and the window reads
+"God's Plan • Drake".`
+
+The pattern to keep: when a flow is reliable by hand and flaky under delegation, the
+answer is to promote the flow into one operation with its own verification, not to
+write a longer description of the steps.

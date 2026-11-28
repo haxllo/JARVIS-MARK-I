@@ -284,9 +284,26 @@ class Page:
 
     # acting
     def click(self, selector: str, timeout: int = 5000) -> bool:
+        """Click, and insist.
+
+        A player's transport button is often behind an overlay or mid-animation, so
+        Playwright's actionability check declines and returns a clean failure while the
+        button is perfectly clickable. Force, then a direct DOM click, before giving up.
+        """
         try:
             self._page.click(selector, timeout=timeout)
             return True
+        except Exception:                                      # noqa: BLE001
+            pass
+        try:
+            self._page.click(selector, timeout=timeout, force=True)
+            return True
+        except Exception:                                      # noqa: BLE001
+            pass
+        try:
+            return bool(self._page.evaluate(
+                "(sel) => { const el = document.querySelector(sel); "
+                "if (!el) return false; el.click(); return true; }", selector))
         except Exception:                                      # noqa: BLE001
             return False
 
@@ -347,14 +364,24 @@ class Page:
           for (const row of rows) {
             const txt = (row.innerText || '').toLowerCase();
             if (!txt.includes(wanted)) continue;
-            const target = ctrl ? row.querySelector(ctrl)
-                                : row.querySelector('button, [role="button"], a');
+            // "Some button in this row" is not the same as "the play button in this
+            // row": the first button is often a like or a drag handle, so clicking it
+            // does nothing visible and the assistant presses a media key to compensate.
+            const preferred = ctrl || [
+              'button[data-testid="play-button"]',
+              '[data-testid*="play"]',
+              'button[aria-label^="Play"]',
+              '[role="button"][aria-label^="Play"]',
+              '[aria-label*="Play"]'
+            ].join(', ');
+            const target = row.querySelector(preferred)
+                        || row.querySelector('button, [role="button"], a');
             if (!target) continue;
             const b = target.getBoundingClientRect();
             if (b.width < 2 || b.height < 2) continue;
             target.click();
             return {clicked: true, row: (row.innerText || '').trim().slice(0, 80),
-                    control: ctrl || 'first button'};
+                    control: ctrl || 'play control'};
           }
           return {clicked: false, rows: rows.length};
         }

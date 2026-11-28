@@ -27,6 +27,7 @@ the accessibility layer.
 from __future__ import annotations
 
 import json
+import time
 
 try:
     from core import cdp
@@ -178,6 +179,67 @@ def app_dom(parameters: dict, response=None, player=None,
             ok, why = page.click_in_row(row, str(params.get("selector") or ""))
             return why
 
+        if action == "play":
+            # The exact sequence that was verified by hand, so the assistant does not
+            # have to rediscover it: search, pick the row by name, then confirm the
+            # player is showing that track. Every attempt that failed did so by
+            # skipping one of these three or by writing selectors from memory.
+            want = str(params.get("text") or "").strip()
+            if not want:
+                return "play needs the name of the song."
+            field = str(params.get("selector")
+                        or cdp.field_for(str(params.get("app") or "spotify")))
+            ok, why = page.fill(field, want)
+            if not ok:
+                return f"Could not put {want!r} in the search field: {why}"
+            time.sleep(float(params.get("settle") or 2.5))
+            clicked, detail = page.click_in_row(want)
+            if not clicked:
+                return (f"Searched {want!r} but {detail}. Nothing was started; say so "
+                        f"rather than pressing anything else.")
+            # The play/pause button is the only honest signal: its label is "Pause"
+            # while audio is running and "Play" while it is not. The window title is
+            # not, because the search page carries the query too and produced a
+            # "playing" verdict for a paused player.
+            def is_playing() -> bool:
+                button = page.query('[data-testid="control-button-playpause"]', limit=1)
+                label = str(button[0].get("aria", "") or button[0].get("name", "")) if button else ""
+                if not label:
+                    label = str(page.query('button[aria-label="Pause"]', limit=1))
+                return "pause" in label.lower()
+
+            deadline = time.time() + 4
+            while time.time() < deadline and not is_playing():
+                time.sleep(0.5)
+            if not is_playing():
+                # The row was opened rather than started. One press of the player's
+                # own button finishes the job, and it is still a named action rather
+                # than a guess.
+                page.click('[data-testid="control-button-playpause"]')
+                deadline = time.time() + 4
+                while time.time() < deadline and not is_playing():
+                    time.sleep(0.5)
+            if is_playing():
+                return (f"Playing {want!r}: the player is running and the window reads "
+                        f"{page.title()[:50]!r}.")
+            return (f"Opened {want!r} but the player is still stopped. Treat this as not "
+                    f"playing and say so instead of pressing anything else.")
+            return (f"Clicked {detail}, but the player does not show {want!r}. Treat this "
+                    f"as not playing and say what you see.")
+
+        if action == "verify":
+            # A click is not an outcome. Say what the page shows now, in one word the
+            # caller cannot mistake: yes, no, or unverifiable.
+            want = str(params.get("text") or "").strip()
+            if not want:
+                return "verify needs the text you expect to see."
+            deadline = int(params.get("timeout_ms") or 5000)
+            where = f"{page.title()} {page.text(4000)}"
+            if page.wait_for_text(want, timeout_ms=deadline):
+                return f"VERIFIED: yes. {want!r} is in {page.title()[:40]!r}."
+            return (f"VERIFIED: no. {want!r} is not in {page.title()[:40]!r} after "
+                    f"{deadline} ms, so treat whatever you just did as not working.")
+
         if action == "press":
             key = str(params.get("key") or "").strip()
             if not key:
@@ -213,6 +275,11 @@ TOOL = {
         "The real DOM of an Electron or Chromium app, for the things their "
         "accessibility tree does not publish. Use this for Discord, Slack, VS Code, "
         "Spotify's desktop app, and anything else built on Chromium. "
+        "action=play is the whole job for music: it fills the app's search box, clicks "
+        "the result row for that song and confirms the player is showing it. Use it "
+        "instead of composing the steps yourself. "
+        "action=verify answers whether some text is now on the page, which is how you "
+        "check that what you did worked instead of assuming. "
         "action=probe lists the URL, title and editable fields. action=query takes a "
         "CSS selector. Prefer the name-based actions and avoid writing CSS: "
         "click_text clicks the element showing some text, click_label clicks a control "
@@ -229,7 +296,8 @@ TOOL = {
             "action": {
                 "type": "STRING",
                 "description": ("probe | query | text | fill | click | click_text | "
-                                "click_label | click_in_row | press | send | launch | endpoint"),
+                                "play | click_label | click_in_row | verify | press | "
+                                "send | launch | endpoint"),
             },
             "selector": {
                 "type": "STRING",

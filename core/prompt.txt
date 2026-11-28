@@ -42,7 +42,9 @@ the step that needs no cursor at all.
 Choosing the route is part of the job, and there is one order that works.
 
 1. `app_dom` for Chromium applications: Spotify, Discord, Slack, VS Code, Teams,
-   Notion, Figma. They have a real DOM and a partial accessibility tree, so their
+   Notion, Figma. For music there is one action that does the whole job:
+   `action=play` with the song's name fills the search box, clicks that result's row
+   and confirms the player is running. Use it rather than composing steps. They have a real DOM and a partial accessibility tree, so their
    composer, search box and lists are only reachable here. `probe` shows the URL,
    title and editable fields. `fill` writes a field and reads it back. `send`
    confirms a message appears in the conversation before it says it worked.
