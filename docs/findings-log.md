@@ -1,0 +1,272 @@
+# Findings log
+
+Running record of two things: improvements that would make JARVIS better, and
+obstacles big enough that somebody may have already solved them. Entries are
+appended, never rewritten, so a later reader can see what was believed at the
+time and whether it held.
+
+Each entry says what was observed, how it was observed, and what to do about it.
+Where the answer already exists outside this repository, the project is named
+and linked, and whether it was adopted or only worth copying.
+
+ID scheme: `I-nnn` for an improvement, `X-nnn` for an obstacle. `settled` means
+there is nothing left to decide; `open` means it needs a decision or work.
+
+---
+
+## X-001 Accessibility layer for Windows apps
+
+**Order of business: solved outside, adopted.**
+
+Windows UI Automation is the correct API and a bad thing to reimplement. It
+behaves differently across Win32, WPF, WinUI, UWP, Electron and custom canvases,
+and the useful knowledge is knowing which of those silently discards synthesised
+input.
+
+Found: [trycua/cua](https://github.com/trycua/cua) publishes `cua-driver` as a
+pip wheel under MIT. 62 tools, accessibility trees with numbered element
+references, hidden launch, pid-scoped input, a synthetic cursor kept separate
+from the user's pointer, and browser control over CDP.
+
+Measured here at 0.58.1 on Windows 11: `launch_app` started Notepad with
+`active: false` and the foreground did not change; `get_window_state` returned
+189 elements; a Chromium window returned 130 elements in 1.3 s; `verify_state`
+answered a predicate in 1.1 s with no model call.
+
+Adjacent projects worth knowing, not adopted:
+[microsoft/Hybrid-Computer-Use](https://github.com/microsoft/Hybrid-Computer-Use)
+reports 80.86% against 71.89% for Cua Driver on Windows Agent Arena by combining
+an accessibility channel with a screenshot channel and validating the live
+target before each batch;
+[tropeai/trope-cua](https://github.com/tropeai/trope-cua) returns an action
+receipt per call (`background_safe`, `cursor_moved`, `foreground_changed`);
+[OpenAdaptAI/OpenAdapt](https://github.com/OpenAdaptAI/OpenAdapt) compiles a
+demonstration into deterministic replay.
+
+Adopted in `core/cua.py` and `actions/computer_use.py`. Phase 1 of
+`docs/capability-goal.md` is now wiring, not building.
+
+---
+
+## X-002 A window tree is the contents of the window
+
+**Order of business: settled by implementation.**
+
+Found while validating X-001. A dump of one Notepad window contained the text of
+the open document and several file names that were credentials. Everything the
+driver returns is destined for a language model, so an unscrubbed tree is a
+credential leak with a helpful summary attached.
+
+Fixed: `core/cua.scrub()` redacts credential-shaped strings, `core/cua.cap_tree()`
+limits a tree to 60 rows and 6000 characters and says how much it dropped. Both
+sit between the driver and every caller. Verified against synthetic keys with
+the same prefixes that leaked, plus negative cases (ordinary text survives).
+
+Residual risk that is accepted: a secret with no recognisable shape, such as a
+bare word used as a password, is not caught. The cap reduces exposure; it does
+not eliminate it. Anything driving a window known to contain credentials should
+still be pointed at a different window.
+
+---
+
+## X-003 `list_apps` reports no windows, even for running apps
+
+**Order of business: settled, worked around.**
+
+`list_apps` returned 180 entries with `windows: []` for every process, including
+the ones visibly running. `get_window_state` needs a `window_id`, so the tree was
+unreachable through that route, and this blocked the validation of X-001 for a
+while.
+
+`list_windows` is the working enumeration: it returns title, pid, `window_id`,
+bounds and z-order for every top-level window. `_pick()` in
+`actions/computer_use.py` resolves a title fragment or a pid through it and never
+calls `list_apps` for that purpose.
+
+---
+
+## X-004 Input delivery that steals focus, or silently does nothing
+
+**Order of business: solved outside, adopted, and it changes our own guard.**
+
+Two failure modes sit on opposite sides of the same problem. `SetForegroundWindow`
+plus `SendInput` takes the foreground from whoever is using the machine, which
+is the exact interruption this whole effort exists to avoid. Posting messages
+instead does nothing at all on Chromium and Electron content, because the
+renderer is not at the receiving window.
+
+`cua-driver` resolves this with an explicit ladder: `delivery_mode` defaults to
+`background` (UIA Invoke / PostMessage, window never raised) and the call returns
+a structured `background_unavailable` error when that route cannot work. Only
+then is `foreground` permitted, and the driver restores the previous foreground
+afterwards. Its own documentation is explicit that fronting pre-emptively is a
+bug rather than a shortcut.
+
+Adopted: `_do_act` tries `background` first and escalates only on that verdict,
+and says in its result when it had to raise the window.
+
+---
+
+## X-005 An element reference from a stale scan
+
+**Order of business: solved outside, adopted.**
+
+Clicking element 12 from a scan taken before the list changed clicks whatever
+now occupies row 12. `cua-driver` handles this by scoping element handles to the
+snapshot that produced them: `element_token` must match `^s[0-9a-f]{8}:[0-9]+$`,
+and `click` accepts the `capture_id` the coordinates or element came from.
+
+Adopted: `state` returns the snapshot id, `act` accepts either a full token or a
+bare row number plus that snapshot, and refuses a bare row without one.
+
+---
+
+## X-006 Success was inferred from a sentence
+
+**Order of business: solved outside, adopted.**
+
+The original defect behind `docs/capability-goal.md`: `computer_control` fired
+input and never read the screen, so the model described success it never
+observed. The response so far was a change-detection heuristic on a screenshot,
+which is a poor substitute: it says *something moved*, not *the thing I asked for
+is true*.
+
+`verify_state` takes up to eight predicates against one window and answers them
+deterministically, in about a second, with no model call. Adopted as
+`action=verify`, and `act` ends by re-reading the window so the reported state is
+the application's, not ours.
+
+Copy-worthy idea from Hybrid-Computer-Use: return a diff rather than a whole
+fresh tree after an action, and validate that the target element is still the
+live one before acting on it.
+
+---
+
+## I-001 Our idle guard now refuses work it does not need to refuse
+
+**Order of business: open, worth doing.**
+
+`actions/computer_control.py` refuses every mutating verb while the user is
+typing or moving the mouse (`_yield_to_user`). That was correct when every verb
+moved the physical cursor. It is now too broad: a background UIA action never
+touches the cursor or the foreground, so refusing it protects nothing and makes
+JARVIS refuse instructions for no visible reason.
+
+Do: let the accessibility path act while the user is working, and keep the guard
+for coordinate and keystroke verbs. The driver's `delivery_mode` already reports
+whether the foreground moved, so the guard can key off that rather than off a
+guess.
+
+---
+
+## I-002 Screenshot change detection has a better replacement for real apps
+
+**Order of business: open, worth doing.**
+
+`core/screen_state.py` compares screenshots cell by cell to decide whether an
+action landed. For anything with an accessibility tree, `verify_state` is exact,
+costs about a second, and cannot be fooled by a video playing in a corner of the
+window. The screenshot path should stay for canvases, games and remote desktops.
+
+Do: in `computer_control`, prefer a predicate check when the target window has a
+tree, and fall back to the cell comparison when it does not.
+
+---
+
+## X-007 Some windows expose almost nothing
+
+**Order of business: open, no decision yet.**
+
+Task Manager returned a tree of exactly one element (its title bar). UWP and
+composition-based content is not always published, and some apps publish only
+after accessibility is requested in a particular way. This is the boundary
+between the accessibility layer and the screenshot layer, not a defect in either.
+
+Do: when a tree comes back under about five elements, say so plainly and switch
+to the screenshot path, rather than acting on a tree that cannot contain the
+target.
+
+---
+
+## X-008 The driver is a binary the installer does not know about
+
+**Order of business: open, blocks a release.**
+
+`cua-driver` installs as a console entry point beside the interpreter
+(`.venv-build/Scripts/cua-driver.exe`). PyInstaller does not collect it, so the
+frozen build in `dist/JARVIS` has the code but not the driver, and
+`core.cua.binary()` correctly reports it missing instead of failing obscurely.
+
+Do: decide between shipping the wheel as a data file and installing it into a
+directory beside the exe on first run. Until then the capability exists in a
+checkout and not in the installer.
+
+---
+
+## X-009 Documentation that describes files which do not exist
+
+**Order of business: settled.**
+
+`readme.md` referred to a `plugins/_google_core.py` that is not in the tree.
+Corrected when it was found. Recorded here because the same drift will recur
+wherever a readme describes internals no test touches.
+
+---
+
+## X-010 A rebuild destroyed the API keys
+
+**Order of business: settled.**
+
+`pyinstaller --clean` deleted `dist/JARVIS/config/api_keys.json`, and the keys
+had to be re-entered by hand. `build.py` now snapshots configuration, certificates,
+the WhatsApp session, long-term memory and OAuth tokens out of the output
+directory before rebuilding and restores them afterwards, including when the
+build fails or is interrupted. Verified by planting a file in `config/certs/` and
+surviving `--clean`.
+
+Lesson that generalises: anything living inside `dist/` that is not build output
+is a liability, because `dist/` is the one directory everybody feels free to
+delete.
+
+---
+
+## X-011 An element handle does not survive a CLI call
+
+**Order of business: settled.**
+
+The first real click failed with "element_token is stale ... pid 2296 has no
+current snapshot in this session". Cause: a snapshot is scoped to a session, and
+a one-shot `cua-driver call` session ends when that call ends, so a snapshot read
+by `get_window_state` is already dead by the time `click` runs. The token rule
+from X-005 is enforced across calls, not only across scans.
+
+Fixed in `core/cua.py`: every call carries a process-wide `session` label
+(`jarvis-<pid>`), so a read and the click that follows it are the same session.
+First observed as a bug that looked like a driver limitation and was actually our
+own misuse of a documented contract.
+
+---
+
+## I-003 A verifier that says yes because the call succeeded
+
+**Order of business: fixed, and the lesson is the point.**
+
+`_do_verify` originally read `passed = got.get("passed", got.get("ok"))`. The
+driver has no `passed` field, so the fallback fired and every well-formed call
+reported "VERIFIED: yes". It said yes about a Calculator display that still read
+0, immediately after a click that had been refused as stale.
+
+The real field is `status`, with three values: `satisfied`, `unsatisfied` and
+`unknown`. The third exists because element walks are not exhaustive, so a
+predicate about something absent cannot be proven false and comes back
+`unknown (observation_unavailable)` with the reason attached.
+
+Now the tri-state is reported as it stands, `unknown` says the window could not
+be observed well enough and points back to `action=state`, and a missing verdict
+refuses to report anything. Verified with a true claim, a false one, and a
+malformed request.
+
+This is the failure mode `docs/capability-goal.md` was written about, appearing
+inside the fix for it: the model is not the only thing that will claim success it
+did not observe. Code will do it too, and more quietly, whenever a tool's error
+channel and its answer channel are the same channel.

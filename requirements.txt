@@ -56,6 +56,15 @@ comtypes;   sys_platform == "win32"
 pycaw;      sys_platform == "win32"
 win10toast; sys_platform == "win32"
 pywinauto;  sys_platform == "win32"
+
+# Desktop driver (MIT, trycua/cua) behind actions/computer_use.py: accessibility
+# trees with numbered element refs, hidden launch, pid-scoped input. Installs a
+# `cua-driver` console entry point beside the interpreter, which is what
+# core/cua.py looks for. Nothing in JARVIS calls it until a computer_use action
+# does, so a missing driver degrades to a clear message rather than an import
+# error. NOTE: PyInstaller does not bundle this entry point; see X-008 in
+# docs/findings-log.md before shipping a release build.
+cua-driver;  sys_platform == "win32"
 pywin32;    sys_platform == "win32"
 wmi;        sys_platform == "win32"
 
