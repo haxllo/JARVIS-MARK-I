@@ -123,6 +123,20 @@ stops working. This is the mechanism that converts "one investigation per app" i
 "one investigation per app, once, ever", and it is the difference between an
 assistant that gets better with use and one that starts from zero every launch.
 
+### 4a. The execution primitive: one program, not one call per step
+
+The driver exposes `run_script`: a JavaScript program run against one window in a
+single call, with `app.query({role, name, text})`, `app.click(target)`,
+`app.typeText(text, target)`, `app.setValue`, `app.pressKey`, `app.waitFor` and
+`app.verify`, where targets are `{role, name}` found fresh with a three second
+wait. Logic, retries and conditionals live inside the program and only the result
+comes back.
+
+This replaces the tool-per-step design that produced a twenty-six call session. The
+agent should compose a program per intent, not choose a verb per step: one call that
+opens a conversation, types, presses Return and confirms the message appeared, or
+fails with the reason it failed.
+
 ### 5. The loop the model actually runs
 
 The reason decisions look poor is that the model is given tools and asked for a

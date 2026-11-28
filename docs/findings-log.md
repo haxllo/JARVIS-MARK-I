@@ -897,3 +897,62 @@ Also confirmed by the person watching the screen: the quick-switcher text really
 appear when typed. The tree simply cannot see it, which means a shortcut route can be
 working and unverifiable at the same time, and the answer has to say which of those it
 is.
+
+---
+
+## X-029 The primitive that should have been there from the start
+
+**Order of business: found, measured, and it changes the plan.**
+
+`run_script` runs a JavaScript program against a window in ONE call, with an API
+built for exactly this problem:
+
+- `app.query({role, name, text})` returns matching elements with tokens, roles,
+  labels, values and frames
+- `app.click(target)` / `app.typeText(text, target)` / `app.setValue(target, value)`
+  / `app.pressKey("return")` where a target is `{role, name, nth?}` **found fresh and
+  waited for up to 3 s**
+- `app.waitFor({role, name, text, gone, timeout_ms})` and `app.verify(predicate)`
+- loops, conditions and retries inside the script, with only the result returned
+
+That is the act-by-name-with-retry layer, the freshness guarantee, the verification
+step and the multi-step flow, all in one place. A messaging session that took
+twenty-six tool calls is two calls of this.
+
+**What it is not:** it reads the same accessibility tree as everything else. Asked
+for role `textbox` in Discord it returned an empty set, because Discord does not
+publish its composer. `run_script` is a far better L2, not an L1.
+
+## X-030 CDP attach works; getting refs for the browser tools does not, yet
+
+**Order of business: open. This is the one blocked thing in P1.**
+
+Measured on this machine, on both Spotify and Discord:
+
+- `--remote-debugging-port=9222` produces a working endpoint: `Chrome/156.0.8078.80`
+  answering `/json/version`
+- `cua-driver browser_prepare` attaches: `prepared: true`, `binding_quality: exact`,
+  `binding_route: embedded_single_page`, and `get_browser_state` returns the target,
+  the tab and the real URL (`https://discord.com/channels/@me`)
+- `page get_text` reads the live page text
+
+What is missing is the step between: the typed tools (`browser_click`,
+`browser_type`) take an element `ref`, and no call found so far returns refs for an
+attached Electron app. Their `get_browser_state` answers with binding metadata, tabs
+and a target id, and no node list.
+
+Also learned, and worth keeping because it is not obvious: Discord's `Discord.exe`
+is a Squirrel stub that **drops command line arguments**, so launching it with the
+flag does nothing and the endpoint never appears. The flag has to go through the
+updater:
+
+    Update.exe --processStart Discord.exe --process-start-args "--remote-debugging-port=9222"
+
+With that, the endpoint and the window belong to the same pid, which is what
+attachment needs.
+
+**Two ways forward, to be decided next:** find the ref-producing call, or skip the
+driver's browser tools and speak CDP directly (Playwright or
+chrome-remote-interface) against the endpoint, which gives `querySelector`, event
+dispatch and readback with no ref abstraction at all. The second is more work and
+removes a layer of guessing.
