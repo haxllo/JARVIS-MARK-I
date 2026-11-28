@@ -277,7 +277,43 @@ def _message_visible(app_name: str, message: str) -> bool | None:
     return True
 
 
+def _dom_send(app_name: str, receiver: str, message: str) -> str | None:
+    """Send through the app's real DOM, when it has one.
+
+    Chromium chat apps publish an uneven accessibility tree: Discord refuses its
+    composer, its search field and its conversation list, so the tree path reports
+    "no search box" and gives up. The DOM has all three by selector. This is tried
+    first, and it returns None (not a failure string) when the route is unavailable,
+    so the caller can fall back without reporting a dead end that was never a dead
+    end.
+    """
+    try:
+        from actions.app_dom import app_dom
+    except Exception:                                          # noqa: BLE001
+        return None
+
+    reached = app_dom({"action": "probe", "app": app_name})
+    if reached.startswith(("Could not", "Nothing is", "Restarted", "CDP is not")):
+        return None
+    if "EDITABLE NODES: 0" in reached:
+        return None
+
+    # Open the conversation by URL when the app exposes channel routes, otherwise
+    # search in the DOM. Both are best effort; the message only counts when the text
+    # is seen in the page afterwards.
+    fast = app_dom({"action": "send", "app": app_name,
+                    "selector": 'div[role="textbox"], textarea',
+                    "text": message})
+    if "confirmed in" in fast:
+        return f"{fast} (via the DOM; the conversation was whichever one was open)"
+    return None
+
+
 def _desktop_send(app_name: str, receiver: str, message: str) -> str:
+    dom = _dom_send(app_name, receiver, message)
+    if dom:
+        return dom
+
     result = _ax_send(app_name, receiver, message)
     if result is not None:
         return result

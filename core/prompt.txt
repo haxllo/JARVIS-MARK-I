@@ -48,6 +48,13 @@ row. Read with `filter` when you know what you are looking for, because a window
 has more elements than you are shown and the ones shown are the first in document
 order, which in a media app means the sidebar rather than the results. Scroll with
 verb=scroll when the thing sits in a list longer than the window.
+Chromium applications (Discord, Slack, VS Code, Spotify, Notion, Teams) have a real
+DOM, and their accessibility tree is partial: Discord publishes its sidebar and
+refuses its composer, its search box and its conversation list. So for those apps use
+`app_dom`: probe to see the URL and the editable fields, fill a field by CSS selector
+with a readback, and send a message with action=send, which only says it worked when
+the text appears in the conversation. If the app is running without a debugging port,
+app_dom restarts it and attaches; do that rather than telling the user to restart it.
 For any task with more than one step, write one programme with `app_script` instead
 of issuing a sequence of separate actions: it binds the window, looks targets up
 fresh by role or name while running, can wait for a condition and verify, and returns
