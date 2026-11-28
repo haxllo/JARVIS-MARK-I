@@ -47,6 +47,13 @@ except Exception:                                              # noqa: BLE001
 
 _MAX_WINDOWS = 25
 
+# The window resolved by the last successful call. A conversation about one app is
+# a sequence of calls on the same window, and making the caller repeat the name
+# every time produced this in a live session: a state on "Spotify", then a type
+# with no window at all, then an error, then a fallback to clicking coordinates.
+# Reusing it is safe because it is cleared when the window goes away or ages out.
+_LAST_WINDOW: dict = {}
+
 # Chromium and Electron only publish an accessibility tree when something asks
 # for one, and by default nothing does. Spotify reports 5 elements and no names
 # until this flag is passed, then 184 with its whole interface in it. The flag is
@@ -76,10 +83,18 @@ def _pick(params: dict) -> tuple[dict | None, str]:
     windows = _windows()
 
     pid = params.get("pid")
+    if not pid and not str(params.get("window") or "").strip() and _LAST_WINDOW:
+        # Still live? Then it is obviously what "it" refers to.
+        if any(w.get("window_id") == _LAST_WINDOW.get("window_id") for w in windows):
+            reused = dict(_LAST_WINDOW)
+            reused["_reused"] = True
+            return reused, ""
     if pid:
         pid = int(pid)
         for w in windows:
             if int(w.get("pid") or 0) == pid:
+                _LAST_WINDOW.clear()
+                _LAST_WINDOW.update(w)
                 return w, ""
         return None, (f"No window for pid {pid}. Running windows: "
                       f"{_brief(windows)}")
@@ -111,6 +126,8 @@ def _pick(params: dict) -> tuple[dict | None, str]:
     # Prefer the foreground-most match, which is the one the user means when a
     # title fragment matches several.
     hits.sort(key=lambda w: (w.get("z_index") is None, w.get("z_index") or 0))
+    _LAST_WINDOW.clear()
+    _LAST_WINDOW.update(hits[0])
     return hits[0], ""
 
 
@@ -157,11 +174,31 @@ def _do_launch(params: dict) -> str:
     note = " (accessibility forced on)" if args and any("accessibility" in a for a in args) else ""
     pid = got.get("pid")
     wins = got.get("windows") or []
-    if not wins and pid:
-        return (f"Launched {name}{note}, pid {pid}, but no window appeared. It may "
-                f"be single-instance and handed off to a copy that is already "
-                f"running: check action=apps before launching again. Otherwise "
-                f"call action=apps in a moment and read it with action=state.")
+    if not wins:
+        # Single-instance applications accept the launch, signal the copy that is
+        # already running and exit, leaving the caller with a pid and no window.
+        # Rediscovering the real window here is the difference between "Spotify
+        # did not show a window" and a usable target.
+        for _ in range(10):
+            for w in _windows():
+                try:
+                    proc_name = psutil.Process(int(w.get("pid") or 0)).name().lower()
+                except Exception:                              # noqa: BLE001
+                    continue
+                if name.lower().replace(".exe", "") in proc_name.replace(".exe", ""):
+                    if w.get("window_id"):
+                        _LAST_WINDOW.clear()
+                        _LAST_WINDOW.update(w)
+                        return (f"{name} was already running, so the launch "
+                                f"handed off and the accessibility flag was not "
+                                f"applied to the running copy. Its window is "
+                                f"{cua.scrub(str(w.get('title')))!r} (pid {w.get('pid')}). "
+                                f"Read it with action=state and drive it; do not "
+                                f"launch again.")
+            time.sleep(0.6)
+        return (f"Launched {name}{note}, pid {pid}, but no window appeared and none "
+                f"was found for a process of that name. It may still be starting. "
+                f"Call action=apps, then action=state on what you find.")
     for w in wins:
         if w.get("window_id"):
             return (f"Launched {name}{note}, pid {pid}, foreground did not move. "
@@ -188,6 +225,23 @@ def _do_state(params: dict) -> str:
     raw = got.get("tree_markdown") or ""
     snapshot = got.get("snapshot_id") or ""
     total = got.get("total_element_count")
+
+    # Five elements means the application has not published its interface yet,
+    # which happens for a second or two after a launch. Reading once and reporting
+    # it wastes the turn and, worse, invites acting on a tree that cannot contain
+    # the target. Wait for it to appear instead of passing the wait to the caller.
+    for _ in range(3):
+        if (total or 0) >= 8:
+            break
+        time.sleep(1.2)
+        again = cua.call("get_window_state",
+                         {"pid": pid, "window_id": win.get("window_id"),
+                          "tree_format": "markdown"}, timeout=90)
+        if not again.get("ok"):
+            break
+        raw = again.get("tree_markdown") or raw
+        snapshot = again.get("snapshot_id") or snapshot
+        total = again.get("total_element_count") or total
 
     # A full tree from a busy application runs to 200 elements and the thing being
     # looked for is four of them. Filtering here means the caller never has to
@@ -220,6 +274,14 @@ def _do_state(params: dict) -> str:
         listing = "\n".join(f"  {role} {name!r}" for _row, role, name in ordered[:20])
         return (head + f"distinct names: {len(ordered)}\n" + listing
                 + "\nAct on one of these by label.")
+
+    if (total or 0) < 8:
+        return (f"WINDOW: {cua.scrub(str(got.get('window_title') or win.get('title')))!r}"
+                f"  pid {pid}\nSNAPSHOT: {snapshot}  ({total} elements)\n"
+                f"This window publishes almost nothing, so it cannot be driven by "
+                f"its interface. It may still be starting, or it may need launching "
+                f"through action=launch with accessibility forced on. Do not act on "
+                f"it and do not claim anything about what is in it.")
 
     tree = cua.cap_tree(raw)
     return (

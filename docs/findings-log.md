@@ -575,3 +575,35 @@ click lands on the one named, and the title becomes `Drake - God's Plan`.
 The lesson worth keeping: a truncation rule is an editorial decision about what
 the assistant is allowed to perceive, and choosing the first N rows in document
 order quietly decides that chrome matters more than content.
+
+---
+
+## X-021 Three failures in one logged session, and what each taught
+
+**Order of business: settled. Confirmed working afterwards: the track played.**
+
+Read from `logs/jarvis.log` after the user reported it played "after some tries".
+The trace made the wasted calls obvious, which is the point of having it.
+
+**A launch that reports no window is not a failed launch.** `launch_app` on an
+already-running Spotify returns a pid for a copy that then exits, because the
+application is single-instance. The assistant read that as "Spotify did not show a
+window" and started working around a problem that did not exist. Launch now
+resolves the running process by name and returns its window, and says the
+accessibility flag was not applied to a copy it did not start, which is true and
+is why the first three attempts failed while the restart worked.
+
+**An unnamed follow-up loses the thread.** The sequence in the log was: state on
+"Spotify", then a `type` with no window at all, then `Name the window`, then a
+fall back to clicking coordinates. The window resolved by the last call is now
+remembered and reused while it is still on screen, so a conversation about one
+application does not require naming it in every sentence.
+
+**Five elements means "not yet", not "this is the app".** Right after the restart,
+`state` returned five elements because the interface had not been published yet.
+The assistant typed into it anyway and happened to succeed. A thin tree is now
+waited for, and if it stays thin the answer says plainly that the window cannot be
+driven and not to claim anything about what is in it.
+
+The pattern across all three: the layer was answering questions the assistant had
+not asked, and staying silent about the one thing it needed to know.
