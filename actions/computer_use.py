@@ -229,6 +229,78 @@ def _token(params: dict) -> tuple[str | None, str]:
     return f"{snapshot}:{raw}", ""
 
 
+_ROW = re.compile(r'\s*(?:-\s*)?\[(\d+)\]\s+([A-Za-z]+)\s*(?:"([^"]*)")?')
+
+# Roles that do something when clicked. A row of static text with the same words
+# is not the thing to act on, it is the label beside it.
+_ACTABLE = ("button", "hyperlink", "listitem", "dataitem", "tabitem", "menuitem",
+            "treeitem", "checkbox", "radiobutton", "combobox", "edit", "link")
+
+
+def _flat(text: str) -> str:
+    """Lowercase words only, so "Play God's Plan ● Drake" matches "play gods plan drake".
+
+    Renderers decorate labels with separators, apostrophe variants and status
+    badges, and a byte comparison fails on all of them.
+    """
+    text = re.sub(r"['’`´]", "", str(text).lower())
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
+
+
+def _rows(markdown: str) -> list[tuple[int, str, str]]:
+    out = []
+    for line in (markdown or "").splitlines():
+        m = _ROW.match(line)
+        if m:
+            out.append((int(m.group(1)), m.group(2), m.group(3) or ""))
+    return out
+
+
+def _resolve_by_label(pid: int, window_id, label: str, role: str = "") -> tuple[str, str]:
+    """Turn a name into an element token, against a read taken right now.
+
+    Acting on a row number assumes the view has not changed since it was read,
+    and in a live application it always has: a search finishes, a list scrolls, a
+    banner appears. Acting on a name and resolving it at the moment of use is the
+    difference between clicking the song and clicking whatever now holds that row.
+    The same read makes the token fresh, which is what the driver requires.
+    """
+    got = cua.call("get_window_state",
+                   {"pid": pid, "window_id": window_id, "tree_format": "markdown"},
+                   timeout=90)
+    if not got.get("ok"):
+        return "", f"Could not read the window to find {label!r}: {got.get('error')}"
+
+    snapshot = got.get("snapshot_id") or ""
+    rows = _rows(got.get("tree_markdown") or "")
+    want = _flat(label)
+
+    def rank(r):
+        _row, row_role, name = r
+        exact = 0 if _flat(name) == want else 1
+        actable = 0 if row_role.lower() in _ACTABLE else 1
+        shorter = len(name)
+        return (exact, actable, shorter)
+
+    # Prefer a name that contains the whole phrase, then one that contains all
+    # of its words, which covers the orderings a grid of results likes to use.
+    words = want.split()
+    hits = [r for r in rows if want and want in _flat(r[2])]
+    if not hits and words:
+        hits = [r for r in rows if all(w in _flat(r[2]) for w in words)]
+    if role:
+        by_role = [r for r in hits if r[1].lower() == role.lower()]
+        hits = by_role or hits
+
+    if not hits:
+        near = ", ".join(f"{r[1]} {r[2]!r}" for r in rows[:12] if r[2])
+        return "", (f"Nothing in the window matches {label!r}. "
+                    f"Act on one of these by its exact name: {near}")
+
+    row, _r, name = sorted(hits, key=rank)[0]
+    return f"{snapshot}:{row}", ""
+
+
 def _do_act(params: dict) -> str:
     win, why = _pick(params)
     if win is None:
@@ -237,6 +309,19 @@ def _do_act(params: dict) -> str:
     verb = str(params.get("verb") or "click").lower().strip()
 
     calls: list[tuple[str, dict, str]] = []
+
+    # Naming the element is better than numbering it. A row number is only true
+    # for the read it came from, and the log shows what that costs: with numbers
+    # alone the assistant clicked "55", then "7", then "8", hit a bookmarked
+    # playlist twice, and finally invented a track URI because it could not tell
+    # which of the things on screen was the song.
+    label = str(params.get("label") or "").strip()
+    if label:
+        token, why = _resolve_by_label(pid, win.get("window_id"), label,
+                                       str(params.get("role") or ""))
+        if not token:
+            return why
+        params = dict(params, ref=token)
 
     # Typing goes to whatever holds focus. Without a target, the characters are
     # posted to the focused element of that process, which may be the track list
@@ -248,7 +333,12 @@ def _do_act(params: dict) -> str:
         token, why = _token(params)
         if token is None:
             return why
-        calls.append(("click", {"element_token": token}, "focus the field"))
+        # Foreground on purpose. A background click goes through UIA Invoke, which
+        # does not give the element keyboard focus, and the keystrokes that follow
+        # are posted to whatever held focus before. That is why typing appeared to
+        # work and landed nowhere.
+        calls.append(("click", {"element_token": token, "__foreground": True},
+                      "focus the field"))
 
     if verb in ("click", "expand", "invoke", "toggle", "select"):
         token, why = _token(params)
@@ -282,8 +372,10 @@ def _do_act(params: dict) -> str:
     else:
         return (f"Unknown verb {verb!r}. Use click, expand, set, type or key.")
 
-    for tool, payload, label in calls:
-        first = dict(payload, pid=pid, delivery_mode="background")
+    for tool, payload, label_verb in calls:
+        forced = bool(payload.pop("__foreground", False))
+        first = dict(payload, pid=pid,
+                     delivery_mode="foreground" if forced else "background")
         if tool == "type_text":
             # One key at a time: a search box that debounces or autocompletes
             # drops a batched string, and the failure looks like the field
@@ -301,7 +393,19 @@ def _do_act(params: dict) -> str:
             escalated = " (background delivery is impossible for this element, so the window was raised briefly and the previous foreground restored)"
 
         if not got.get("ok"):
-            return f"Could not {label} in {win.get('title')!r}: {got.get('error')}"
+            error = str(got.get("error") or "")
+            if label and "stale" in error.lower():
+                # The view moved between resolving the name and using it, which
+                # is normal in a live application. Resolve again and act once.
+                token, why = _resolve_by_label(pid, win.get("window_id"), label,
+                                               str(params.get("role") or ""))
+                if token:
+                    retry = dict(payload, element_token=token, pid=pid,
+                                 delivery_mode="background")
+                    got = cua.call(tool, retry, timeout=60)
+                    escalated += " (the view changed, so the element was looked up again)"
+            if not got.get("ok"):
+                return f"Could not {label_verb} in {win.get('title')!r}: {error}"
 
     # Report the state the app is actually in now, so a claim of success is
     # never just ours. `await_text` turns that read into a wait: a search runs
@@ -498,6 +602,18 @@ TOOL = {
             "keys": {
                 "type": "STRING",
                 "description": "Key for verb=key, e.g. 'enter' or 'space'",
+            },
+            "label": {
+                "type": "STRING",
+                "description": (
+                    "Act on the element with this name, e.g. \"Play God's Plan\". "
+                    "Preferred over ref: the name is resolved against a fresh read, "
+                    "so it cannot click the wrong row after the view changes"
+                ),
+            },
+            "role": {
+                "type": "STRING",
+                "description": "Optional role filter with label, e.g. 'Button' or 'ListItem'",
             },
             "clear": {
                 "type": "STRING",

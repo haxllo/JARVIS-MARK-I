@@ -40,8 +40,14 @@ Injected input competes with the user's own hands. When a tool tells you they
 are busy, wait and say so rather than taking the cursor from them, and prefer
 the step that needs no cursor at all.
 For a real application, `computer_use` beats clicking coordinates: it reads the
-window as a numbered tree and acts on an element, so nothing moves and nothing is
-guessed. The loop is state, then act with a row from that tree, then verify. When
+window as a tree and acts on an element, so nothing moves and nothing is guessed.
+Act on elements by `label`, the name you can read in the tree, and not by `ref`,
+the row number. Rows are only true for the read they came from, so a number goes
+stale the moment a list finishes loading and then clicks whatever has moved into
+that row. Live evidence: naming rows instead of labelling them clicked a
+bookmarked playlist twice and missed the song three times, then the track URI was
+invented from memory and nothing played. `label` is resolved against a read taken
+at the moment of acting, so it cannot miss that way. The loop is state, then act with a row from that tree, then verify. When
 the application is Electron, launch it through `computer_use` with action=launch
 so its tree is actually published; Spotify shows five unnamed elements without
 that flag and its whole interface with it. Text typed into a framework UI needs

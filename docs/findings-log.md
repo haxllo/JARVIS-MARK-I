@@ -496,3 +496,42 @@ key at a time with `delay_ms` when it is used through `computer_use`.
 Consequence for the prompt: on Electron applications the first background attempt
 is still correct, because it tells us which surface we are on, but expecting the
 escalation is the norm rather than the exception there.
+
+---
+
+## X-019 A row number is not an address
+
+**Order of business: settled, and this is what went wrong in the reported session.**
+
+Read from `logs/jarvis.log`, not from memory. The assistant searched correctly,
+then acted on rows `55`, `7` and `8` in three separate snapshots. Row 7 was a
+bookmarked playlist in the sidebar, so that click navigated away from the results.
+Row 8 was then stale by the time it was used, because the click before it had
+changed the view: `element_token is stale`. After three attempts it stopped
+reaching for the tree at all and opened
+`spotify:track:6DCZqyW7TrfJPvHNH1QNow`, a URI that does not exist, which is why
+the track never started and the window title stayed `Spotify Free`.
+
+The layer was at fault, not the model. It offered one way to act: a number, valid
+for a read the model had already lost. A model that cannot see the screen has to
+guess between numbers, and guessing between numbers is what "clicked the wrong
+playlist" looks like from outside.
+
+`label` is now the primary way to act. The name is resolved against a read taken
+at the moment of acting, so the token is fresh by construction, and a click cannot
+land on a different element than the one named. Rows remain for cases where a
+name is ambiguous, and the resolution prefers exact names and actionable roles
+over static text that happens to contain the same words.
+
+Two details mattered and both were found by testing, not by reading:
+labels are decorated (`Play God's Plan ● Drake`), so comparison is done on
+lowercased words with apostrophes removed; and the focus click before typing must
+be foreground, because a background click goes through UIA Invoke and gives the
+element no keyboard focus at all, which is why typed text kept going nowhere.
+
+Verified on the same running Spotify: search by naming the field, click by naming
+the result, then `VERIFIED: yes`, window title `Drake - God's Plan`.
+
+The general lesson: an interface that forces a caller to identify something by
+position will eventually make it act on the wrong thing, and the fix is to let it
+use the name it can already read.
