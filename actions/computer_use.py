@@ -29,6 +29,7 @@ It is a thin wrapper on `cua-driver` (MIT, trycua/cua) called through
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import subprocess
@@ -479,6 +480,24 @@ def _rows(markdown: str) -> list[tuple[int, str, str]]:
 
 _VALUE = re.compile(r'value="([^"]*)"')
 
+# A name that arrives by voice arrives misspelled. "phono4000" for "Ferno4004" is
+# what a person looks like after speech recognition, and refusing it because it is
+# not byte-identical makes the assistant look like it cannot hear.
+_LAST_MATCH_NOTE = ""
+
+
+def _closest(want: str, rows: list[tuple[int, str, str]], limit: int = 5):
+    """Names near enough to the one asked for, best first."""
+    scored = []
+    for row in rows:
+        name = _flat(row[2])
+        if not name:
+            continue
+        ratio = difflib.SequenceMatcher(None, want, name).ratio()
+        scored.append((ratio, row))
+    scored.sort(key=lambda pair: -pair[0])
+    return [(ratio, row) for ratio, row in scored[:limit] if ratio >= 0.55]
+
 
 def _value_of(line: str) -> str:
     m = _VALUE.search(line or "")
@@ -523,12 +542,26 @@ def _resolve_by_label(pid: int, window_id, label: str,
         hits = by_role or hits
 
     if not hits:
+        # Nothing matched exactly. A voice request rarely does.
+        near = _closest(want, rows)
+        if near and near[0][0] >= 0.62:
+            ratio, (row, _role, name) = near[0]
+            global _LAST_MATCH_NOTE
+            _LAST_MATCH_NOTE = (f" (matched {name!r} for {label!r}; names arrive "
+                                f"misspelled when they are spoken)")
+            line = next((l for l in (got.get("tree_markdown") or "").splitlines()
+                         if _ROW.match(l) and _ROW.match(l).group(1) == str(row)), "")
+            return f"{snapshot}:{row}", "", line
         words = want.split()
         scored = sorted((r for r in rows if r[2]),
                         key=lambda r: -sum(w in _flat(r[2]) for w in words))[:8]
         near = ", ".join(f"{r[1]} {r[2]!r}" for r in scored if r[2])
+        hint = (" If the thing you want is not listed, this window may not publish "
+                "it: open it with the application's own quick switcher using "
+                "verb=hotkey (Discord ctrl+k, Slack ctrl+k, Telegram ctrl+k), then "
+                "confirm from the window title.")
         return "", (f"Nothing in the window matches {label!r}. "
-                    f"Act on one of these by its exact name: {near}"), ""
+                    f"Act on one of these by its exact name: {near}{hint}"), ""
 
     row, _role, name = sorted(hits, key=rank)[0]
     line = next((l for l in (got.get("tree_markdown") or "").splitlines()
@@ -634,6 +667,11 @@ def _do_act(params: dict) -> str:
         calls.append(("press_key",
                       {"pid": pid, "key": str(params.get("keys") or "")},
                       "press"))
+    elif verb == "hotkey":
+        keys = [k.strip() for k in str(params.get("keys") or "").split("+") if k.strip()]
+        if not keys:
+            return "hotkey needs keys, e.g. 'ctrl+k'."
+        calls.append(("hotkey", {"pid": pid, "keys": keys}, f"press {'+'.join(keys)}"))
     elif verb == "scroll":
         # Lists are longer than a window. Without this the only way to reach a
         # result further down was to give up and try something else.
@@ -735,7 +773,7 @@ def _do_act(params: dict) -> str:
                     "Do not report this as done. Point ref at the input field and "
                     "try again, or use verb=set for a native field.")
     return (f"{verb} -> {cua.scrub(str(win.get('title')))!r} pid {pid}"
-            f"{escalated}{settled}{tail}")
+            f"{escalated}{_LAST_MATCH_NOTE}{settled}{tail}")
 
 
 def _do_verify(params: dict) -> str:
@@ -882,7 +920,7 @@ TOOL = {
             },
             "verb": {
                 "type": "STRING",
-                "description": "For act: click (default) | expand | toggle | select | set | type | key | scroll",
+                "description": "For act: click (default) | expand | toggle | select | set | type | key | hotkey | scroll",
             },
             "text": {
                 "type": "STRING",
@@ -890,7 +928,8 @@ TOOL = {
             },
             "keys": {
                 "type": "STRING",
-                "description": "Key for verb=key, e.g. 'enter' or 'space'",
+                "description": ("For verb=key a single key, e.g. 'enter'. For verb=hotkey a "
+                                "combination, e.g. 'ctrl+k'"),
             },
             "label": {
                 "type": "STRING",

@@ -828,3 +828,39 @@ Also fixed because it trained the reader to ignore it: `computer_control` report
 "NO VISIBLE CHANGE" after every successful keystroke, because typing changes too few
 pixels for the cell comparison. Typing now says what it actually is, and points at
 reading the field back instead of pretending to have verified it.
+
+---
+
+## X-027 What a chat application refuses to publish
+
+**Order of business: partly fixed, and the remaining limit is named properly.**
+
+Read from the log of a real attempt: it could see 234 elements, listed the names it
+could find, and still could not open the conversation asked for. Three separate
+observations, in the order they matter.
+
+**The name was not in the window at all.** `filter` for "Ferno", "4004" and the full
+name returned 0 of 234 elements. Discord publishes the conversation that is
+currently open, as a Document named after it, and does not publish the direct message
+list by name. No amount of matching fixes a name that is not there, so fuzzy matching
+(a voice request arrives as "phono4000") was still worth adding, but it was never
+going to be enough on its own.
+
+**It then clicked at the pointer.** With no target it issued a click with no
+coordinates, and the tool dutifully clicked wherever the mouse happened to be. That
+is now refused: no coordinates means no target.
+
+**The keyboard route does not verify either.** `ctrl+k` opens Discord's quick
+switcher, and the hotkey is delivered, but the switcher's input box is not published
+and the window title does not change when nothing is selected. So the shortcut works
+and there is no way to confirm its result, which is its own kind of failure.
+
+The honest conclusion: for Discord, accessibility gives the window, the sidebar and
+the open conversation, and gives nothing for the parts that messaging needs. That is
+a property of the application.
+
+The next thing worth trying is not another wrapper. Discord is Electron, and the
+driver already speaks CDP through its browser tools; attaching to the app over a
+remote debugging port would expose the actual DOM instead of a partial accessibility
+tree. Whether Discord still permits a debugging port has to be tested, and the
+alternative is reading the screen with a vision model, which costs per call.

@@ -413,11 +413,17 @@ def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
     refused = _own(x, y)
     if refused:
         return refused
-    if x is not None and y is not None:
-        pyautogui.click(x, y, button=button, clicks=clicks)
-        return f"{'Double-c' if clicks == 2 else 'C'}licked ({x}, {y}) [{button}]"
-    pyautogui.click(button=button, clicks=clicks)
-    return f"Clicked at current position [{button}]"
+    if x is None or y is None:
+        # "Click where the pointer happens to be" is not an instruction anybody
+        # gives. In a logged session it was issued after a name lookup failed and
+        # the window under the pointer was the target's neighbour, which is one
+        # step away from clicking anything at all. No coordinates means no target.
+        return ("Refusing to click: no coordinates were given, and clicking wherever "
+                "the pointer happens to be is not a target. Either give x and y, or "
+                "use computer_use with the element's label, which does not depend on "
+                "where the mouse is.")
+    pyautogui.click(x, y, button=button, clicks=clicks)
+    return f"{'Double-c' if clicks == 2 else 'C'}licked ({x}, {y}) [{button}]"
 
 
 def _hotkey(*keys) -> str:
