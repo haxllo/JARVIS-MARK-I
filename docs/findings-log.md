@@ -673,3 +673,31 @@ for". That check is what turned an invisible accumulation into a visible one.
 
 Verified on a live Spotify: typing "unwritten" then "sicko mode" leaves the field
 reading exactly "sicko mode".
+
+---
+
+## X-022 A shell in the middle is what breaks a session
+
+**Order of business: settled by testing, and issue 3 is done.**
+
+The terminal session in `actions/terminal.py` starts a program, keeps it alive and
+lets the assistant write to it and read back what it says. The first version put
+`cmd.exe /k` between the pipe and the program, on the reasoning that a shell makes
+ordinary command lines work.
+
+That reasoning is right for command lines and wrong for conversations. Asking
+`python -i -q` to print 6*7 through `cmd /k` produced nothing at all; spawning the
+same program directly produced `>>> 42`. Anything that reads its input interactively
+gets nothing when a shell sits in the middle.
+
+So the shape is chosen per command: a line with pipes or `&&` or redirection gets a
+shell, a plain program gets the pipe directly. Both verified.
+
+Two limits stated rather than hidden. There is no pseudo-terminal on Windows
+without ConPTY, so full-screen programs will not render here and programs that
+change behaviour on `isatty()` take their line-oriented path; line-oriented agents
+work, arrow keys do not. And sessions are children of the app rather than detached,
+so a crash does not leave invisible agents running on the machine.
+
+`read` returns only what is new since the previous read, because handing a model the
+whole transcript each time spends its context rereading its own conversation.
