@@ -41,6 +41,39 @@ except Exception:                                              # noqa: BLE001
     _PW = False
 
 DEFAULT_PORT = 9222
+PORT_RANGE = (9222, 9223, 9224, 9225, 9226, 9227, 9228, 9229, 9333)
+
+# What to type into, per application, discovered once by hand and kept here until
+# the capability registry exists. A missing entry means "probe with a generic
+# selector", not "impossible".
+FIELDS = {
+    "spotify": 'input[data-testid="search-input"]',
+    "discord": 'div[role="textbox"]',
+    "slack": 'div[data-qa="message_input"], div[role="textbox"]',
+    "teams": 'div[role="textbox"]',
+}
+
+
+def field_for(app: str) -> str:
+    key = app.lower().replace(".exe", "")
+    for name, selector in FIELDS.items():
+        if name in key or key in name:
+            return selector
+    return 'div[role="textbox"], textarea, input'
+
+
+def any_endpoint() -> tuple[int, str] | tuple[None, str]:
+    """The first live debugging endpoint, and its port.
+
+    A port per application was the assumption, and it is wrong: Spotify was listening
+    on 9223 because that is what it was started with, so every call aimed at 9222
+    reported "nothing is listening" while a perfectly good endpoint sat one number
+    away. Look first, then decide.
+    """
+    for port in PORT_RANGE:
+        if endpoint(port):
+            return port, f"port {port}"
+    return None, "no debugging endpoint on any known port"
 
 
 def endpoint(port: int = DEFAULT_PORT) -> str | None:

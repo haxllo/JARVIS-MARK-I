@@ -1057,3 +1057,36 @@ enough to be the only route into a Chromium app. The ladder needs both L1 and L2
 Electron apps, with L1 preferred when the endpoint exists, and the answer must say
 which one it used. That is already how `computer_use` reports `escalated`; `app_dom`
 needs the same honesty about `endpoint` versus `attached`.
+
+---
+
+## X-033 Why the song search failed, and the four fixes
+
+**Order of business: settled. This one had a clean answer.**
+
+Requested: play "Living a Life in the Night" in Spotify. The log shows seven calls,
+none of which worked, ending with media keys pressed into the void.
+
+Four separate causes, all fixed and all verified:
+
+1. **The clear step aborted the whole action.** `act verb=type` empties the field
+   first, and when Spotify refused to be emptied the action returned
+   `Could not empty the field` without typing anything. A failed clear is now noted
+   and the next step still runs: a compound query is a worse outcome than a clean
+   one, and a dead end is worse than both.
+2. **We assumed one port.** Spotify was listening on 9223 because that is how it was
+   started, so every DOM call aimed at 9222 truthfully reported "nothing is
+   listening" while a working endpoint sat one number away. The port is discovered
+   across a known range now.
+3. **Nobody knew Spotify's selector.** `input` and `role=textbox` both returned
+   nothing, so the field looked absent. It is `input[data-testid="search-input"]`.
+   Per-app field selectors now default, which is the first small piece of the
+   capability registry.
+4. **The model chose the tree for a Chromium app.** `computer_use` now says, in its
+   own description, to use `app_dom` first for Chromium applications.
+
+Verified after the fixes: `fill` reported `field holds 'Living a Life in the Night'`,
+and the result rows came back reading `Living Life, In The Night · Song · Cheriimoya`.
+
+The pattern worth naming: three of these four were a route that could have worked but
+was pointed one digit, one attribute or one preference away from working.

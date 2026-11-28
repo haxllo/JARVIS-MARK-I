@@ -51,7 +51,11 @@ def app_dom(parameters: dict, response=None, player=None,
             session_memory=None) -> str:
     params = parameters or {}
     action = str(params.get("action", "")).lower().strip()
-    port = int(params.get("port") or cdp.DEFAULT_PORT)
+    # Use whichever port is actually live rather than the one we assumed.
+    port = int(params.get("port") or 0)
+    if not port:
+        found, _why = cdp.any_endpoint()
+        port = found or cdp.DEFAULT_PORT
 
     if not _CDP:
         return "The DOM layer is missing (core/cdp.py)."
@@ -107,8 +111,8 @@ def app_dom(parameters: dict, response=None, player=None,
                     f"{attached.error or 'no page was exposed'}.")
 
         if action == "probe":
-            boxes = page.query(str(params.get("selector") or
-                                   'div[role="textbox"], textarea, input'), limit=15)
+            default = cdp.field_for(str(params.get("app") or ""))
+            boxes = page.query(str(params.get("selector") or default), limit=15)
             lines = [f"URL: {page.url()}", f"TITLE: {page.title()}",
                      f"EDITABLE NODES: {len(boxes)}"]
             for b in boxes:
@@ -134,9 +138,8 @@ def app_dom(parameters: dict, response=None, player=None,
             return _clean(page.text(int(params.get("limit") or 2000))) or "(no text)"
 
         if action == "fill":
-            selector = str(params.get("selector") or "").strip()
-            if not selector:
-                return "fill needs a CSS selector."
+            selector = str(params.get("selector")
+                           or cdp.field_for(str(params.get("app") or ""))).strip()
             ok, why = page.fill(selector, str(params.get("text") or ""))
             return (f"Filled {selector}: {why}" if ok
                     else f"Did not fill {selector}: {why}")
@@ -160,7 +163,7 @@ def app_dom(parameters: dict, response=None, player=None,
             # conversation. A message cannot be taken back, so "sent" is only said
             # when the text is observed in the page afterwards.
             selector = str(params.get("selector")
-                           or 'div[role="textbox"], textarea').strip()
+                           or cdp.field_for(str(params.get("app") or ""))).strip()
             text = str(params.get("text") or "")
             if not text:
                 return "send needs text."

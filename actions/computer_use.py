@@ -647,8 +647,11 @@ def _do_act(params: dict) -> str:
             # compound of both songs.
             token, _why = _token(params)
             if token:
-                calls.append(("set_value", {"element_token": token, "value": ""},
-                              "empty the field"))
+                # Best effort. An app that refuses to be emptied is not a reason to
+                # refuse to type: the previous query staying in the box is a worse
+                # outcome than a compound one, but a dead end is worse than both.
+                calls.append(("set_value", {"element_token": token, "value": "",
+                                            "__optional": True}, "empty the field"))
             calls.append(("hotkey", {"pid": pid, "keys": ["ctrl", "a"]},
                           "select any remaining text"))
         calls.append(("type_text",
@@ -686,6 +689,7 @@ def _do_act(params: dict) -> str:
 
     for tool, payload, label_verb in calls:
         forced = bool(payload.pop("__foreground", False))
+        optional = bool(payload.pop("__optional", False))
         first = dict(payload, pid=pid,
                      delivery_mode="foreground" if forced else "background")
         if tool == "type_text":
@@ -704,6 +708,8 @@ def _do_act(params: dict) -> str:
             got = cua.call(tool, second, timeout=60)
             escalated = " (background delivery is impossible for this element, so the window was raised briefly and the previous foreground restored)"
 
+        if not got.get("ok") and optional:
+            continue                      # try the next step anyway
         if not got.get("ok"):
             error = str(got.get("error") or "")
             if label and "stale" in error.lower():
@@ -883,6 +889,10 @@ def computer_use(parameters: dict, response=None, player=None,
 TOOL = {
     "name": "computer_use",
     "description": (
+        "For Chromium apps (Spotify, Discord, Slack, VS Code, Teams, Notion) prefer "
+        "app_dom instead: their accessibility tree is partial and their DOM is not. "
+        "Use this tool for native applications and for Chromium apps when no "
+        "debugging endpoint is available. "
         "Drive an app through its accessibility tree: no cursor movement, no "
         "focus change, and every action is checked against the window afterwards. "
         "Use this instead of clicking blind coordinates whenever the target is a "
