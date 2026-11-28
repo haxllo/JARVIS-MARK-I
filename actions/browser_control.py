@@ -376,6 +376,20 @@ def _open_native(url: str, browser_name: Optional[str]) -> str:
     session restore) — exactly as if the user had opened it themselves.
     Works on all three of Windows / macOS / Linux.
     """
+    # A browser tab is the specific stand-in this project exists to stop being
+    # the answer. If the request named a desktop application to play something
+    # in, opening a website instead is not a smaller version of the request, it
+    # is a different request.
+    try:
+        from core import intent
+        _refusal = intent.refusal_for(
+            "a browser tab",
+            detail=f"You were about to open {url}." if url else "")
+        if _refusal:
+            return _refusal
+    except Exception:
+        pass
+
     url = _normalize_url(url) if url and url.strip() else ""
     if url == "about:blank":
         url = ""

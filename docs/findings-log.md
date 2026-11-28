@@ -419,3 +419,31 @@ saw and how long it took: `saw "Play God's Plan" after 0.5s`.
 Worth noting what that replaces. The earlier version of this flow worked and was
 five calls with two sleeps in it, which is the kind of thing that passes a test on
 an idle machine and fails on a busy one.
+
+---
+
+## I-006 The named application is now enforced, not requested
+
+**Order of business: done. This is the guard the transcript was asking for.**
+
+`spotify issue trsk.txt` is one request and fourteen turns of the assistant
+answering a different one: browser tab, YouTube search, web player, and a claim of
+success after each. Prompting was already telling it not to do that, in capitals,
+and it did it anyway, because a browser is easier than a desktop application.
+
+`core/intent.py` records the user's words where they arrive (typed command and
+voice transcription), finds the application they name, and lets the substituting
+tools ask whether they are about to stand in for it. `youtube_video` and the
+browser's URL opener both refuse, and the refusal names the application and the
+tool that can actually drive it.
+
+Deliberately narrow, because a guard that fires on everything gets removed. It
+allows: requests that name no application, requests that ask a question rather
+than for something to be done, requests that name the website themselves, and any
+application other than the named one being asked about. It refuses the exact shape
+that failed: an imperative naming a desktop application, answered somewhere else.
+
+Worth noting the sentence that made this necessary to write carefully. "Run God's
+Plan by Drake in my Spotify" contains no playback word at all, so a guard keyed on
+`play|song|track` let it straight through. The rule had to be about imperatives,
+not about music.

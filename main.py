@@ -831,6 +831,13 @@ class JarvisLive:
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
             return
+        # Remember what was asked, so a tool cannot quietly answer a different
+        # application than the one named (see core/intent.py).
+        try:
+            from core import intent as _intent
+            _intent.note_request(text)
+        except Exception:
+            pass
         # Respect wake-word sleep: a typed command must not be answered while
         # asleep either (the sleep gate is not just for the mic). Wake first with
         # "Hey Jarvis" or the WAKE NOW button.
@@ -1515,6 +1522,11 @@ class JarvisLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                try:
+                                    from core import intent as _intent
+                                    _intent.note_request(txt)
+                                except Exception:
+                                    pass
 
                         if sc.turn_complete:
                             if self._turn_done_event:

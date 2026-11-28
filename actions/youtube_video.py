@@ -411,6 +411,15 @@ _ACTION_MAP = {
 }
 
 
+def _named_app_refusal() -> str:
+    """Refuse to stand in for the application the user actually named."""
+    try:
+        from core import intent
+        return intent.refusal_for("a YouTube search")
+    except Exception:                                          # noqa: BLE001
+        return ""
+
+
 def youtube_video(
     parameters:     dict,
     response=None,
@@ -418,6 +427,9 @@ def youtube_video(
     session_memory=None,
     speak=None,
 ) -> str:
+    _refusal = _named_app_refusal()
+    if _refusal:
+        return _refusal
     params = parameters or {}
     action = params.get("action", "play").lower().strip()
 
