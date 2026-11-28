@@ -78,18 +78,36 @@ SESSION = f"jarvis-{os.getpid()}"
 # ── locating and talking to the driver ──────────────────────────────────────
 
 def binary() -> str | None:
-    """The driver executable, or None if it is not installed."""
+    """The driver executable, or None if it is not installed.
+
+    Search order matters, and it is app-first on purpose. A packaged copy is the
+    one the build was tested against: a different version found later on PATH
+    would answer the same calls with a different tool surface. The environment
+    variable comes first so the choice can be overridden without editing code.
+    """
+    override = os.environ.get("CUA_DRIVER_BIN")
+    if override and Path(override).exists():
+        return override
+
+    here = Path(sys.executable).parent
+    # `backend/` is where build.py puts the driver in a frozen build. The bare
+    # names beside the exe cover a hand-assembled layout.
+    for name in _BIN_NAMES:
+        for candidate in (here / "backend" / name, here / name):
+            if candidate.exists():
+                return str(candidate)
+
     for name in _BIN_NAMES:
         found = shutil.which(name)
         if found:
             return found
+
     # pip installs the entry point beside the interpreter, which is not always
-    # on PATH when the app is started from a shortcut or by the frozen build.
-    here = Path(sys.executable).parent
+    # on PATH when the app is started from a shortcut.
     for name in _BIN_NAMES:
-        for candidate in (here / name, here.parent / "Scripts" / name):
-            if candidate.exists():
-                return str(candidate)
+        candidate = Path(sys.prefix) / "Scripts" / name
+        if candidate.exists():
+            return str(candidate)
     return None
 
 

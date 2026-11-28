@@ -48,6 +48,33 @@ RUNTIME_GLOBS = [
     ("config", "client_secret*.json"),
 ]
 
+# The desktop driver is a compiled binary inside a wheel, so PyInstaller neither
+# finds it by import nor collects it as data. Without this the frozen app has the
+# accessibility layer and no driver to drive, which is exactly the failure that
+# looks like a missing feature. Only the main binary travels: the uiAccess worker
+# beside it is a default-off internal surface, and the 26 MB SDK dll is for the
+# Python SDK, which this app does not use.
+DRIVER_REL = Path("cua_driver") / "bin" / "cua-driver.exe"
+DRIVER_DEST = "backend"
+
+
+def driver_args() -> list[str]:
+    """Locate the driver in the environment being built from."""
+    candidates = [
+        Path(sys.prefix) / "Lib" / "site-packages" / DRIVER_REL,
+        Path(sys.prefix) / "lib" / "site-packages" / DRIVER_REL,
+        Path(sys.prefix) / "Scripts" / "cua-driver.exe",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return ["--add-binary", f"{candidate};{DRIVER_DEST}"]
+    print("  ! cua-driver not found; the build will not be able to control "
+          "apps (see X-008 in docs/findings-log.md)")
+    return []
+
+
+DRIVER_ARGS = driver_args()
+
 ARGS = [
     "--noconfirm",
     "--windowed",
@@ -69,9 +96,9 @@ ARGS = [
     "--add-data", "plugins;plugins",
     "--add-data", "config;config",
     "--add-data", "dashboard/static;dashboard/static",
+    *DRIVER_ARGS,
     "main.py",
 ]
-
 
 def snapshot() -> list[str]:
     """Copy runtime state out of dist/ and return what was saved."""

@@ -366,3 +366,56 @@ verifier inside Electron applications.
 Worked around by preferring what the application publishes itself, such as its
 window title. Do: when a target is Electron, verify from the title or from a
 fresh `state` comparison rather than from `verify_state`.
+
+---
+
+## X-016 The driver ships with the build now, and X-008 is closed
+
+**Order of business: settled.**
+
+X-008 said the frozen app had the code and not the driver. Fixed in `build.py`
+and verified against a real build.
+
+What the wheel actually contains mattered. `cua-driver.exe` beside the interpreter
+is a 108 KB launcher that imports an 82 MB package holding three large binaries:
+the driver (31.9 MB), a uiAccess worker (21.2 MB) and an SDK dll (26.6 MB).
+Shipping the launcher would have meant shipping the package and making the frozen
+app find it on a path it does not control.
+
+The Rust binary runs standalone. Copied to an empty directory it started its
+daemon, enumerated windows and walked a UIA tree with no siblings present, and
+its own strings mark the uiAccess worker as a default-off internal boundary. So
+one file travels: `cua_driver/bin/cua-driver.exe` into `backend/`.
+
+`core.cua.binary()` now looks there first, before PATH, because a packaged copy is
+the one the build was tested against and a different version found later would
+answer the same calls with a different tool surface. `CUA_DRIVER_BIN` overrides
+the choice.
+
+Verified on the build: `dist/JARVIS/backend/cua-driver.exe` is 33.5 MB, runs from
+that directory, and the wrapper pointed at it enumerated windows, resolved Spotify
+by process name and read its 184 elements. Distribution went from 440 MB to
+472 MB.
+
+Not verified: the frozen application end to end, because it needs API keys that
+are not in this checkout.
+
+---
+
+## I-005 Two steps that testers kept doing by hand
+
+**Order of business: done.**
+
+Every attempt to search inside an application repeated the same three moves:
+select the field's existing text, type, wait for results. Leaving out the first
+one turns the second query into a compound that matches nothing, and the empty
+list reads as the app ignoring us. Leaving out the third reads the tree before
+the result list has repainted over the previous one, which reads the same way.
+
+`act` now takes `clear` for the first and `await_text` with `timeout` for the
+third. Typing a query and confirming its results is one call that reports what it
+saw and how long it took: `saw "Play God's Plan" after 0.5s`.
+
+Worth noting what that replaces. The earlier version of this flow worked and was
+five calls with two sleeps in it, which is the kind of thing that passes a test on
+an idle machine and fails on a busy one.

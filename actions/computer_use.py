@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 try:
     from core import cua
@@ -252,6 +253,12 @@ def _do_act(params: dict) -> str:
                       {"element_token": token, "value": str(params.get("text") or "")},
                       "set the value"))
     elif verb == "type":
+        # Typing appends to whatever is in the field. A search box that keeps the
+        # previous query turns the next one into a compound that matches nothing,
+        # and the empty result list looks like the app ignoring us.
+        if str(params.get("clear", "")).lower() in ("true", "1", "yes"):
+            calls.append(("hotkey", {"pid": pid, "keys": ["ctrl", "a"]},
+                          "select the existing text"))
         calls.append(("type_text",
                       {"pid": pid, "text": str(params.get("text") or "")},
                       "type"))
@@ -278,14 +285,37 @@ def _do_act(params: dict) -> str:
             return f"Could not {label} in {win.get('title')!r}: {got.get('error')}"
 
     # Report the state the app is actually in now, so a claim of success is
-    # never just ours.
-    after = cua.call("get_window_state",
-                     {"pid": pid, "window_id": win.get("window_id"),
-                      "tree_format": "markdown"}, timeout=90)
+    # never just ours. `await_text` turns that read into a wait: a search runs
+    # after the keystrokes land, so reading immediately catches a list still
+    # painted from the previous query. Polling for the text beats sleeping a
+    # guessed interval, in both directions.
+    want = str(params.get("await_text") or "").strip()
+    timeout = max(1.0, float(params.get("timeout") or 8))
+    deadline = time.time() + timeout
+    after, appeared, waited = {}, False, 0.0
+    while True:
+        after = cua.call("get_window_state",
+                         {"pid": pid, "window_id": win.get("window_id"),
+                          "tree_format": "markdown"}, timeout=90)
+        tree = (after.get("tree_markdown") or "") if after.get("ok") else ""
+        waited = timeout - max(0.0, deadline - time.time())
+        if want and want.lower() in tree.lower():
+            appeared = True
+            break
+        if not want or time.time() >= deadline:
+            break
+        time.sleep(0.5)
+
     tail = ""
     if after.get("ok"):
-        tail = f"\nNow: {cua.cap_tree(after.get('tree_markdown') or '', max_rows=12, max_chars=900)}"
-    return f"{verb} -> {cua.scrub(str(win.get('title')))!r} pid {pid}{escalated}{tail}"
+        tail = (f"\nNow: "
+                f"{cua.cap_tree(after.get('tree_markdown') or '', max_rows=12, max_chars=900)}")
+    settled = ""
+    if want:
+        settled = (f"\n{'saw' if appeared else 'did NOT see'} {want!r} "
+                   f"after {waited:.1f}s")
+    return (f"{verb} -> {cua.scrub(str(win.get('title')))!r} pid {pid}"
+            f"{escalated}{settled}{tail}")
 
 
 def _do_verify(params: dict) -> str:
@@ -424,6 +454,24 @@ TOOL = {
             "keys": {
                 "type": "STRING",
                 "description": "Key for verb=key, e.g. 'enter' or 'space'",
+            },
+            "clear": {
+                "type": "STRING",
+                "description": (
+                    "For verb=type: 'true' selects the field's existing text first, "
+                    "so the new text replaces it instead of appending"
+                ),
+            },
+            "timeout": {
+                "type": "NUMBER",
+                "description": "For act with await_text: seconds to wait (default 8)",
+            },
+            "await_text": {
+                "type": "STRING",
+                "description": (
+                    "For act: after acting, wait until this text appears in the window "
+                    "before returning, e.g. the search results you expect"
+                ),
             },
             "app": {
                 "type": "STRING",
