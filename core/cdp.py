@@ -347,53 +347,75 @@ class Page:
                 continue
         return False
 
-    def click_in_row(self, row_text: str, control: str = "", timeout: int = 6000) -> tuple[bool, str]:
-        """Click a control inside the row that contains some text.
+    def click_in_row(self, row_text: str, control: str = "",
+                     timeout: int = 6000) -> tuple[bool, str]:
+        """Click a control inside the row that matches some text.
 
         This is the move the accessibility tree makes easy and raw CSS makes
         miserable: "the play button belonging to this song", not "the play button".
-        Without it, a model writes selectors from memory, guesses eight times, and
-        then does something else entirely.
+
+        Matching is by words, not by phrase. A person asks for "God's Plan by Drake"
+        and the row reads "God's Plan / Song / Drake", so a substring test finds
+        nothing and reports that the song does not exist.
         """
-        script = """
+        script = r"""
         (args) => {
           const [needle, ctrl] = args;
-          const wanted = needle.toLowerCase();
+          const wanted = (needle || "").toLowerCase();
           const rows = Array.from(document.querySelectorAll(
             '[role="row"], [data-testid="tracklist-row"], li, article'));
+          const stop = ['by','the','a','an','in','on','of','for','song','track','music','from'];
+          const words = wanted.split(/\s+/).filter(w => w.length > 1 && stop.indexOf(w) < 0);
+
+          let best = null, bestScore = 0;
           for (const row of rows) {
-            const txt = (row.innerText || '').toLowerCase();
-            if (!txt.includes(wanted)) continue;
-            // "Some button in this row" is not the same as "the play button in this
-            // row": the first button is often a like or a drag handle, so clicking it
-            // does nothing visible and the assistant presses a media key to compensate.
-            const preferred = ctrl || [
-              'button[data-testid="play-button"]',
-              '[data-testid*="play"]',
-              'button[aria-label^="Play"]',
-              '[role="button"][aria-label^="Play"]',
-              '[aria-label*="Play"]'
-            ].join(', ');
-            const target = row.querySelector(preferred)
-                        || row.querySelector('button, [role="button"], a');
-            if (!target) continue;
-            const b = target.getBoundingClientRect();
-            if (b.width < 2 || b.height < 2) continue;
-            target.click();
-            return {clicked: true, row: (row.innerText || '').trim().slice(0, 80),
-                    control: ctrl || 'play control'};
+            const txt = (row.innerText || "").toLowerCase();
+            let score = 0;
+            for (const w of words) if (txt.indexOf(w) >= 0) score++;
+            if (score > bestScore) { bestScore = score; best = row; }
           }
-          return {clicked: false, rows: rows.length};
+          const need = Math.max(1, Math.ceil(words.length * 0.6));
+          if (!best || bestScore < need) {
+            return {clicked: false, rows: rows.length, words: words, bestScore: bestScore};
+          }
+
+          // "Some button in this row" is not "the play button in this row": the first
+          // is often a like or a drag handle.
+          const preferred = ctrl || [
+            'button[data-testid="play-button"]',
+            '[data-testid*="play"]',
+            'button[aria-label^="Play"]',
+            '[role="button"][aria-label^="Play"]',
+            '[aria-label*="Play"]'
+          ].join(', ');
+
+          const target = best.querySelector(preferred)
+                      || best.querySelector('button, [role="button"], a');
+          if (!target) {
+            return {clicked: false, rows: rows.length, why: "row had no control"};
+          }
+          const b = target.getBoundingClientRect();
+          if (b.width < 2 || b.height < 2) {
+            target.click();
+            return {clicked: true, row: (best.innerText || "").trim().slice(0, 80),
+                    control: "hidden control"};
+          }
+          target.click();
+          return {clicked: true, row: (best.innerText || "").trim().slice(0, 80),
+                  control: ctrl || "play control", score: bestScore};
         }
         """
         try:
             got = self._page.evaluate(script, [row_text, control or ""])
         except Exception as e:                                 # noqa: BLE001
-            return False, f"could not look for {row_text!r}: {str(e)[:100]}"
+            return False, f"could not look for {row_text!r}: {str(e)[:110]}"
         if got.get("clicked"):
             return True, f"clicked {got.get('control')} inside {got.get('row')!r}"
-        return False, (f"no row containing {row_text!r} had a control to click "
-                       f"({got.get('rows')} rows were searched)")
+        if got.get("why"):
+            return False, f"{got.get('why')} (of {got.get('rows')} rows)"
+        return False, (f"no row matched {row_text!r} well enough "
+                       f"({got.get('bestScore')} of {len(got.get('words') or [])} words, "
+                       f"{got.get('rows')} rows searched)")
 
     def press(self, key: str) -> bool:
         try:

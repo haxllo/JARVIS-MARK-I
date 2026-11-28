@@ -197,31 +197,50 @@ def app_dom(parameters: dict, response=None, player=None,
             if not clicked:
                 return (f"Searched {want!r} but {detail}. Nothing was started; say so "
                         f"rather than pressing anything else.")
-            # The play/pause button is the only honest signal: its label is "Pause"
-            # while audio is running and "Play" while it is not. The window title is
-            # not, because the search page carries the query too and produced a
-            # "playing" verdict for a paused player.
-            def is_playing() -> bool:
+            # Two questions, and only the second one matters: is audio running, and
+            # is it *this* track. Checking only the first reported success while a
+            # different song was playing, because the transport button said Pause and
+            # the player had been running the whole time.
+            stop = {"by", "the", "a", "an", "in", "on", "of", "for", "song", "track",
+                    "music", "from", "lyrics"}
+            wanted = [w for w in want.lower().replace("'", "").split()
+                      if len(w) > 2 and w not in stop]
+            before = page.title().lower()
+
+            def running() -> bool:
                 button = page.query('[data-testid="control-button-playpause"]', limit=1)
-                label = str(button[0].get("aria", "") or button[0].get("name", "")) if button else ""
-                if not label:
-                    label = str(page.query('button[aria-label="Pause"]', limit=1))
+                label = str(button[0].get("name", "")) if button else ""
                 return "pause" in label.lower()
 
-            deadline = time.time() + 4
-            while time.time() < deadline and not is_playing():
-                time.sleep(0.5)
-            if not is_playing():
-                # The row was opened rather than started. One press of the player's
-                # own button finishes the job, and it is still a named action rather
-                # than a guess.
-                page.click('[data-testid="control-button-playpause"]')
+            def the_right_track() -> bool:
+                # Only the track name matters. Requiring the title to have changed
+                # reported "wrong track" for a player that was already on the right
+                # one, which is the goal state, not a failure.
+                title = page.title().lower().replace("'", "")
+                return any(w in title for w in wanted) if wanted else True
+
+            deadline = time.time() + 5
+            while time.time() < deadline and not (running() and the_right_track()):
+                time.sleep(0.6)
+            # The row often opens the track without starting it. Press the player's
+            # own control, and if that does nothing try it as a name and as the row's
+            # play affordance before concluding anything.
+            attempts = 0
+            while attempts < 3 and not (running() and the_right_track()):
+                attempts += 1
+                if not page.click('[data-testid="control-button-playpause"]'):
+                    page.click_label("Play")
                 deadline = time.time() + 4
-                while time.time() < deadline and not is_playing():
+                while time.time() < deadline and not (running() and the_right_track()):
                     time.sleep(0.5)
-            if is_playing():
+                if running() and the_right_track():
+                    break
+            if running() and the_right_track():
                 return (f"Playing {want!r}: the player is running and the window reads "
                         f"{page.title()[:50]!r}.")
+            if running():
+                return (f"Audio is running but the player shows {page.title()[:40]!r}, "
+                        f"not {want!r}. Treat this as the wrong track and say so.")
             return (f"Opened {want!r} but the player is still stopped. Treat this as not "
                     f"playing and say so instead of pressing anything else.")
             return (f"Clicked {detail}, but the player does not show {want!r}. Treat this "

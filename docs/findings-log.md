@@ -1186,3 +1186,36 @@ Verified: `Playing "God's Plan Drake": the player is running and the window read
 The pattern to keep: when a flow is reliable by hand and flaky under delegation, the
 answer is to promote the flow into one operation with its own verification, not to
 write a longer description of the steps.
+
+---
+
+## X-036 Three ways "it is playing" was the wrong answer
+
+**Order of business: settled, and the remaining one now fails honestly.**
+
+The first real request after `play` shipped was "play God's Plan by Drake". It
+answered: *no row containing "God's Plan by Drake"*. True and useless: the row reads
+"God's Plan / Song / Drake", so an exact phrase test finds nothing. Matching is by
+significant words now, with stop words dropped, and it reports the score when nothing
+clears the bar.
+
+Then the verification lied three times in a row, each for a different reason:
+
+1. **The window title carries the search query**, so "Search for god's plan | Spotify"
+   counted as playing that song. Titles are only meaningful when they are the track.
+2. **The transport button answers a different question.** It says Pause whenever audio
+   runs, so with a different song already playing, the check passed for the wrong
+   track. It now asks both: is audio running, and does the player show this song.
+3. **Requiring the title to change** reported "wrong track" for a player that was
+   already on the requested one, which is the goal state, not a failure.
+
+What it does now: click the row, confirm from the transport button *and* the track
+name, press the player's own control up to three times if the row opened without
+starting, then answer one of three ways: playing this track, audio running but a
+different one, or not playing at all.
+
+Verified: "play God's Plan by Drake" answers *Playing "God's Plan by Drake": the player
+is running and the window reads "God's Plan - Drake"*. "Sicko Mode", which does not
+switch, answers *Audio is running but the player shows "God's Plan - Drake", not 'Sicko
+Mode'. Treat this as the wrong track* - which is true, and is the behaviour that
+matters more than the success case.
