@@ -218,8 +218,25 @@ def _describe_change(before, window: str = "", settle: float = 0.55) -> str:
 
 
 def _target_window(params: dict) -> str:
-    """Which window this action is aimed at, if the model named one."""
-    return str(params.get("window", "") or "").strip()
+    """Which window this action is aimed at, resolved to its real title.
+
+    A music player renames its window after the track, so "Spotify" stops matching
+    the title the moment something plays. That made a scan report "no window
+    matching 'Spotify' is open" about a window that was open and playing. Resolving
+    through the same resolver the accessibility layer uses means the name the user
+    speaks keeps working.
+    """
+    wanted = str(params.get("window", "") or "").strip()
+    if not wanted:
+        return ""
+    try:
+        from actions.computer_use import _pick
+        win, _why = _pick({"window": wanted})
+        if win and win.get("title"):
+            return str(win["title"])
+    except Exception:                                          # noqa: BLE001
+        pass
+    return wanted
 
 
 def _origin(window: str) -> tuple[int, int]:

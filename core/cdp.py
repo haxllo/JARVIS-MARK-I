@@ -199,12 +199,23 @@ def close_app(name: str) -> int:
 
 def find_exe(name: str) -> str | None:
     """Best guess at an Electron app's executable, for the Squirrel launch path."""
+    # Application layouts differ and guessing one is how "Could not find an
+    # executable for Spotify" happened while Spotify.exe sat in %APPDATA%. Squirrel
+    # apps live under Local with a versioned folder, Spotify under Roaming, others
+    # under Program Files.
     local = os.environ.get("LOCALAPPDATA", "")
+    roaming = os.environ.get("APPDATA", "")
+    prog = os.environ.get("PROGRAMFILES", "")
+    prog86 = os.environ.get("PROGRAMFILES(X86)", "")
     patterns = [
         os.path.join(local, name, "app-*", f"{name}.exe"),
         os.path.join(local, "Programs", name, f"{name}.exe"),
         os.path.join(local, name, f"{name}.exe"),
-        os.path.join(os.environ.get("PROGRAMFILES", ""), name, f"{name}.exe"),
+        os.path.join(local, "*", name, f"{name}.exe"),
+        os.path.join(roaming, name, f"{name}.exe"),
+        os.path.join(roaming, "*", name, f"{name}.exe"),
+        os.path.join(prog, name, f"{name}.exe"),
+        os.path.join(prog86, name, f"{name}.exe"),
     ]
     for pattern in patterns:
         hits = sorted(glob.glob(pattern))
