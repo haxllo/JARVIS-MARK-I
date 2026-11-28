@@ -535,3 +535,43 @@ the result, then `VERIFIED: yes`, window title `Drake - God's Plan`.
 The general lesson: an interface that forces a caller to identify something by
 position will eventually make it act on the wrong thing, and the fix is to let it
 use the name it can already read.
+
+---
+
+## X-020 The cap showed the sidebar and hid the results
+
+**Order of business: settled. This is why it "could not see".**
+
+It has no eyes. What it has is a text tree of the window, and that tree was being
+truncated: `cap_tree` keeps the first rows in document order, and in Spotify the
+first rows are the title bar, the search box, the library and the bookmarked
+playlists. The search results start after them. So the assistant was handed a
+description of the sidebar and told "showing 60 of about 230 elements", then asked
+which element was the song.
+
+That reframes the reported session. It did not ignore the results; the results
+were not in what it was given. It clicked a bookmarked playlist because a
+bookmarked playlist was one of the few clickable things it could see, and the row
+numbers it guessed were largely sidebars.
+
+Two changes, both in `computer_use`:
+
+- `state` takes `filter`, so a caller asks for the elements whose name contains
+  the song instead of reading 230 rows and trusting the first 60. Duplicates are
+  collapsed to one row per name, preferring a role that does something when
+  clicked, because a track appears as a DataItem, a Hyperlink and a "Play ..."
+  button and reading all three is noise.
+- `act` gained `scroll`, which the driver had and this layer never exposed. A list
+  longer than the window had no way of being reached at all.
+
+Also fixed here: `verb=key` ignored the label, so `Return` after a query went to
+whatever the window considered focused. It now focuses the named element first,
+which is the difference between submitting the search and pressing a key into a
+window.
+
+Measured after the change: filtering by "God" returns 29 distinct names, the
+click lands on the one named, and the title becomes `Drake - God's Plan`.
+
+The lesson worth keeping: a truncation rule is an editorial decision about what
+the assistant is allowed to perceive, and choosing the first N rows in document
+order quietly decides that chrome matters more than content.

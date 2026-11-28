@@ -185,14 +185,48 @@ def _do_state(params: dict) -> str:
     if not got.get("ok"):
         return f"Could not read {win.get('title')!r}: {got.get('error')}"
 
-    tree = cua.cap_tree(got.get("tree_markdown") or "")
+    raw = got.get("tree_markdown") or ""
     snapshot = got.get("snapshot_id") or ""
     total = got.get("total_element_count")
+
+    # A full tree from a busy application runs to 200 elements and the thing being
+    # looked for is four of them. Filtering here means the caller never has to
+    # choose between reading everything and guessing which row to touch.
+    needle = str(params.get("filter") or "").strip()
+    if needle:
+        rows = _rows(raw)
+        want = _flat(needle)
+        words = want.split()
+        hits = [r for r in rows
+                if want and (want in _flat(r[2])
+                             or all(w in _flat(r[2]) for w in words))]
+        head = (f"WINDOW: {cua.scrub(str(got.get('window_title') or win.get('title')))!r}"
+                f"  pid {pid}\nSNAPSHOT: {snapshot}\n"
+                f"MATCHING {needle!r}: {len(hits)} of {len(rows)} elements\n")
+        if not hits:
+            names = ", ".join(f"{name!r}" for _r, _role, name in rows[:14] if name)
+            return head + f"Nothing matched. Names on screen: {cua.scrub(names)}"
+        # The same song appears as a DataItem, a Hyperlink and a button labelled
+        # "Play ...". Show one row per name, preferring the role that does
+        # something when clicked, or the list is mostly repetition.
+        seen: dict[str, tuple[int, str, str]] = {}
+        for row, role, name in hits:
+            key = _flat(name) or f"row{row}"
+            if key not in seen or (
+                    role.lower() in _ACTABLE and seen[key][1].lower() not in _ACTABLE):
+                seen[key] = (row, role, name)
+        ordered = sorted(seen.values(),
+                         key=lambda r: 0 if r[1].lower() in _ACTABLE else 1)
+        listing = "\n".join(f"  {role} {name!r}" for _row, role, name in ordered[:20])
+        return (head + f"distinct names: {len(ordered)}\n" + listing
+                + "\nAct on one of these by label.")
+
+    tree = cua.cap_tree(raw)
     return (
         f"WINDOW: {cua.scrub(str(got.get('window_title') or win.get('title')))!r}"
         f"  pid {pid}\n"
         f"SNAPSHOT: {snapshot}  ({total} elements)\n"
-        f"Act with action=act, ref=<row number>, snapshot={snapshot}.\n"
+        f"Act on an element by label (its name), or narrow this with filter=...\n"
         f"---\n{tree}"
     )
 
@@ -293,7 +327,10 @@ def _resolve_by_label(pid: int, window_id, label: str, role: str = "") -> tuple[
         hits = by_role or hits
 
     if not hits:
-        near = ", ".join(f"{r[1]} {r[2]!r}" for r in rows[:12] if r[2])
+        words = want.split()
+        scored = sorted((r for r in rows if r[2]),
+                        key=lambda r: -sum(w in _flat(r[2]) for w in words))[:8]
+        near = ", ".join(f"{r[1]} {r[2]!r}" for r in scored if r[2])
         return "", (f"Nothing in the window matches {label!r}. "
                     f"Act on one of these by its exact name: {near}")
 
@@ -366,11 +403,29 @@ def _do_act(params: dict) -> str:
                       {"pid": pid, "text": str(params.get("text") or "")},
                       "type"))
     elif verb == "key":
+        # A key goes to whatever the window considers focused. Naming the element
+        # makes that explicit rather than assumed: pressing Return after typing
+        # with no focus is how a query gets submitted to nothing.
+        if params.get("ref"):
+            token, why = _token(params)
+            if token is None:
+                return why
+            calls.append(("click", {"element_token": token, "__foreground": True},
+                          "focus the field"))
         calls.append(("press_key",
                       {"pid": pid, "key": str(params.get("keys") or "")},
                       "press"))
+    elif verb == "scroll":
+        # Lists are longer than a window. Without this the only way to reach a
+        # result further down was to give up and try something else.
+        calls.append(("scroll",
+                      {"pid": pid,
+                       "direction": str(params.get("direction") or "down").lower(),
+                       "amount": int(params.get("amount") or 3),
+                       "by": str(params.get("by") or "line").lower()},
+                      "scroll"))
     else:
-        return (f"Unknown verb {verb!r}. Use click, expand, set, type or key.")
+        return (f"Unknown verb {verb!r}. Use click, expand, set, type, key or scroll.")
 
     for tool, payload, label_verb in calls:
         forced = bool(payload.pop("__foreground", False))
@@ -593,7 +648,7 @@ TOOL = {
             },
             "verb": {
                 "type": "STRING",
-                "description": "For act: click (default) | expand | toggle | select | set | type | key",
+                "description": "For act: click (default) | expand | toggle | select | set | type | key | scroll",
             },
             "text": {
                 "type": "STRING",
@@ -614,6 +669,21 @@ TOOL = {
             "role": {
                 "type": "STRING",
                 "description": "Optional role filter with label, e.g. 'Button' or 'ListItem'",
+            },
+            "filter": {
+                "type": "STRING",
+                "description": (
+                    "For state: return only elements whose name contains this, e.g. "
+                    "the song title. Use it instead of reading 200 rows"
+                ),
+            },
+            "direction": {
+                "type": "STRING",
+                "description": "For verb=scroll: up | down | left | right",
+            },
+            "amount": {
+                "type": "INTEGER",
+                "description": "For verb=scroll: how many ticks (default 3)",
             },
             "clear": {
                 "type": "STRING",
