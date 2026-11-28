@@ -270,3 +270,99 @@ This is the failure mode `docs/capability-goal.md` was written about, appearing
 inside the fix for it: the model is not the only thing that will claim success it
 did not observe. Code will do it too, and more quietly, whenever a tool's error
 channel and its answer channel are the same channel.
+
+---
+
+## X-012 An Electron app publishes almost nothing until accessibility is asked for
+
+**Order of business: settled, adopted, and it was the whole ballgame.**
+
+Read cold, Spotify published **5 elements and no names**: an address-bar-shaped
+`Edit`, and four anonymous buttons. Every element the interface is actually made
+of was missing, which is why the original attempt at this ended up in a browser
+tab instead.
+
+Relaunched with `--force-renderer-accessibility`, the same window published **184
+elements**, then 233 once a track was playing, with the real interface in it:
+`ComboBox "What do you want to play?"`, `Button "Play God's Plan"`, `ListItem
+"Playlists"`, the track link carrying `spotify:track:6DCZcSspjsKoFjzjrWoCdn`.
+
+Chromium and Electron build their accessibility tree lazily, only when a client
+asks for one, and nothing asks by default. The flag is the ask.
+
+Adopted: `action=launch` adds the flag for the Electron family it knows (Spotify,
+Slack, Discord, VS Code, Cursor, Notion, Obsidian, Figma, Teams, Postman,
+Element, Signal, Todoist) or on request, and says in its result that it did. It
+is not added to everything, because native applications can reject unknown
+arguments.
+
+Consequence worth stating plainly: the same application may need launching by us
+before it can be driven. A copy the user opened themselves will stay opaque until
+it is restarted with the flag.
+
+---
+
+## X-013 Assigning a value to a framework input does nothing
+
+**Order of business: settled.**
+
+`set_value` on Spotify's search box set `[value="God's Plan Drake"]` and ran no
+search. The value was in the accessibility layer and never reached the
+application: React and its relatives re-render on input events, and a UIA
+`ValuePattern` write fires none, so the component state never changed.
+
+Driving it as keystrokes worked immediately: focus the element, `ctrl+a`, type,
+and 18 result rows appeared.
+
+Adopted as guidance rather than code: assign values for native fields that expose
+a real `ValuePattern`, type for anything rendering a framework UI. The result of
+a value assignment that changed nothing is indistinguishable from success, which
+makes this one of the quiet failure modes.
+
+---
+
+## X-014 A single-instance application hands off and exits
+
+**Order of business: settled.**
+
+`launch_app` on a running Spotify returned a new pid and no window. That pid was
+gone seconds later: Spotify accepts the launch, signals the copy already running,
+and quits. Notepad behaves the same way. The caller sees a successful launch and
+no window and has nothing to act on.
+
+Two fixes, both adopted. `action=launch` explains the handoff when no window
+appears and sends the caller to `action=apps`. Target resolution never depends on
+having launched the process: `_pick()` reads the live window list every time.
+
+---
+
+## I-004 The window title is a free verifier, and a false name
+
+**Order of business: fixed.**
+
+Spotify renames its own window after the track it is playing. That is a
+deterministic, zero-cost answer to "did it start", and it closed the loop on the
+original request: `window title "Drake - God's Plan" contains "God's Plan"`.
+
+The same behaviour is a trap. Asking for the window called `Spotify` stopped
+working the moment music started, because the title had become `Drake - God's
+Plan`, and two different failure modes then looked identical: the app is not
+running, and the app is running under another name. `_pick()` now falls back to
+the process name, so the app the user named resolves whether or not it is
+currently advertising a song.
+
+---
+
+## X-015 The driver will not vouch for Electron content
+
+**Order of business: open, worked around.**
+
+On Spotify's rendered interface, `verify_state` answered `unknown
+(untrusted_source)` for a predicate about "Your Library", even though the element
+was visibly in the tree. The driver declines to call web-rendered content
+trustworthy, which is defensible and means element predicates are not a reliable
+verifier inside Electron applications.
+
+Worked around by preferring what the application publishes itself, such as its
+window title. Do: when a target is Electron, verify from the title or from a
+fresh `state` comparison rather than from `verify_state`.

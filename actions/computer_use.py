@@ -38,7 +38,22 @@ try:
 except Exception:                                              # noqa: BLE001
     _CUA = False
 
+try:
+    import psutil
+    _PSUTIL = True
+except Exception:                                              # noqa: BLE001
+    _PSUTIL = False
+
 _MAX_WINDOWS = 25
+
+# Chromium and Electron only publish an accessibility tree when something asks
+# for one, and by default nothing does. Spotify reports 5 elements and no names
+# until this flag is passed, then 184 with its whole interface in it. The flag is
+# rejected by some native applications, so it is only added for the family that
+# needs it, or when the caller asks for it explicitly.
+_FORCES_ACCESSIBILITY = ("spotify", "slack", "discord", "code", "cursor",
+                         "notion", "obsidian", "figma", "teams", "postman",
+                         "element", "signal", "todoist")
 
 
 def _need() -> str | None:
@@ -74,6 +89,21 @@ def _pick(params: dict) -> tuple[dict | None, str]:
                       f"or `pid`. Running windows: {_brief(windows)}")
 
     hits = [w for w in windows if want in str(w.get("title") or "").lower()]
+
+    # A window title is not a stable name. A player renames itself after the
+    # track it is playing: ask for "Spotify" while it plays and the title is
+    # "Drake - God's Plan". So fall back to the process name, which is what the
+    # user means by the app they named.
+    if not hits and _PSUTIL:
+        for w in windows:
+            try:
+                proc = psutil.Process(int(w.get("pid") or 0))
+                names = [proc.name()] + [a for a in (proc.cmdline()[:1] or [])]
+            except Exception:                                  # noqa: BLE001
+                continue
+            if any(want in str(n).lower().replace(".exe", "") for n in names if n):
+                hits.append(w)
+
     if not hits:
         return None, f"No window matching {want!r}. Running windows: {_brief(windows)}"
 
@@ -98,6 +128,46 @@ def _brief(windows: list[dict]) -> str:
 
 
 # ── verbs ───────────────────────────────────────────────────────────────────
+
+def _do_launch(params: dict) -> str:
+    name = str(params.get("window") or params.get("app") or params.get("path") or "").strip()
+    if not name:
+        return "launch needs an app name or a path."
+
+    payload: dict = {}
+    if name.lower().endswith(".exe") or "\\" in name or "/" in name:
+        payload["path"] = name
+    else:
+        payload["name"] = name
+
+    args = [str(a) for a in (params.get("arguments") or [])]
+    wants_flag = str(params.get("force_accessibility", "")).lower() not in ("false", "0", "no")
+    if (wants_flag and not any("accessibility" in a for a in args)
+            and (any(k in name.lower() for k in _FORCES_ACCESSIBILITY)
+                 or str(params.get("force_accessibility", "")).lower() in ("true", "1", "yes"))):
+        args.append("--force-renderer-accessibility")
+    if args:
+        payload["additional_arguments"] = args
+
+    got = cua.call("launch_app", payload, timeout=120)
+    if not got.get("ok"):
+        return f"Could not launch {name!r}: {got.get('error')}"
+
+    note = " (accessibility forced on)" if args and any("accessibility" in a for a in args) else ""
+    pid = got.get("pid")
+    wins = got.get("windows") or []
+    if not wins and pid:
+        return (f"Launched {name}{note}, pid {pid}, but no window appeared. It may "
+                f"be single-instance and handed off to a copy that is already "
+                f"running: check action=apps before launching again. Otherwise "
+                f"call action=apps in a moment and read it with action=state.")
+    for w in wins:
+        if w.get("window_id"):
+            return (f"Launched {name}{note}, pid {pid}, foreground did not move. "
+                    f"Window {cua.scrub(str(w.get('title')))!r} is ready: "
+                    f"action=state with window={cua.scrub(str(w.get('title')))!r}.")
+    return f"Launched {name}{note}, pid {pid}."
+
 
 def _do_state(params: dict) -> str:
     win, why = _pick(params)
@@ -222,6 +292,20 @@ def _do_verify(params: dict) -> str:
     win, why = _pick(params)
     if win is None:
         return why
+
+    # A window title is a free, deterministic answer when the thing that changes
+    # is the title itself: a media player names the track it is playing, an
+    # editor names the file it saved. Checked here first, without a round trip,
+    # and without asking the driver to trust content it will not vouch for.
+    wanted = params.get("title_contains")
+    if wanted:
+        title = cua.scrub(str(win.get("title") or ""))
+        hit = str(wanted).lower() in title.lower()
+        verdict = "yes" if hit else "no"
+        relation = "contains" if hit else "does not contain"
+        return (f"VERIFIED: {verdict}\n"
+                f"window title {title!r} {relation} {str(wanted)!r}")
+
     expect = params.get("expect")
     if isinstance(expect, str):
         try:
@@ -231,9 +315,8 @@ def _do_verify(params: dict) -> str:
                     '[{"element": {"selector": {"label_contains": "Playing"}, '
                     '"exists": true}}]')
     if not expect:
-        return ("verify needs `expect`: one to eight predicates, for example "
-                '[{"element": {"selector": {"label_contains": "Play"}, '
-                '"exists": true}}]')
+        return ("verify needs `expect` with element predicates, or "
+                "`title_contains` to check the window title instead.")
 
     got = cua.call("verify_state",
                    {"pid": int(win.get("pid") or 0),
@@ -283,11 +366,13 @@ def computer_use(parameters: dict, response=None, player=None,
         return _do_state(params)
     if action == "apps":
         return _do_apps(params)
+    if action == "launch":
+        return _do_launch(params)
     if action == "act":
         return _do_act(params)
     if action == "verify":
         return _do_verify(params)
-    return f"Unknown action {action!r}. Use state, act, verify or apps."
+    return f"Unknown action {action!r}. Use state, act, verify, apps or launch."
 
 
 TOOL = {
@@ -307,7 +392,7 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "state | act | verify | apps",
+                "description": "state | act | verify | apps | launch",
             },
             "window": {
                 "type": "STRING",
@@ -339,6 +424,24 @@ TOOL = {
             "keys": {
                 "type": "STRING",
                 "description": "Key for verb=key, e.g. 'enter' or 'space'",
+            },
+            "app": {
+                "type": "STRING",
+                "description": "For launch: the app name or a full path to its exe",
+            },
+            "arguments": {
+                "type": "STRING",
+                "description": "For launch: extra arguments, comma separated",
+            },
+            "force_accessibility": {
+                "type": "STRING",
+                "description": ("For launch: 'true' forces the Chromium accessibility "
+                                "flag on. Default is on only for Electron apps."),
+            },
+            "title_contains": {
+                "type": "STRING",
+                "description": ("For verify: check the window title instead of an "
+                                "element, e.g. the track now playing"),
             },
             "expect": {
                 "type": "STRING",

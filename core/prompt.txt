@@ -39,6 +39,14 @@ wrong window succeeds at being a keystroke and does nothing else.
 Injected input competes with the user's own hands. When a tool tells you they
 are busy, wait and say so rather than taking the cursor from them, and prefer
 the step that needs no cursor at all.
+For a real application, `computer_use` beats clicking coordinates: it reads the
+window as a numbered tree and acts on an element, so nothing moves and nothing is
+guessed. The loop is state, then act with a row from that tree, then verify. When
+the application is Electron, launch it through `computer_use` with action=launch
+so its tree is actually published; Spotify shows five unnamed elements without
+that flag and its whole interface with it. Text typed into a framework UI needs
+real keystrokes, not a value assignment, because assigning a value does not fire
+the handler the UI listens to.
 When the user names a player or a service, that is the one to use: open it, then
 drive it with the media keys through `press` ('playpause', 'nexttrack'), which
 reach a window that is minimised or in the tray. Never substitute another
